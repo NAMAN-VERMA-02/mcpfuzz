@@ -183,9 +183,44 @@ func (s *session) missingMeta() {
 	delete(noCaps, "io.modelcontextprotocol/clientCapabilities")
 	noVersion := meta(modernVersion)
 	delete(noVersion, "io.modelcontextprotocol/protocolVersion")
-	s.wantError(Check{ID: "modern.missing-meta"}, "tools/list with no _meta", "tools/list", map[string]any{}, -32602)
-	s.wantError(Check{ID: "modern.missing-meta"}, "tools/list without clientCapabilities", "tools/list", map[string]any{"_meta": noCaps}, -32602)
-	s.wantError(Check{ID: "modern.missing-meta"}, "tools/list without protocolVersion", "tools/list", map[string]any{"_meta": noVersion}, -32602)
+	first := len(s.checks)
+	for _, p := range []struct {
+		what   string
+		params map[string]any
+	}{
+		{"tools/list with no _meta", map[string]any{}},
+		{"tools/list without clientCapabilities", map[string]any{"_meta": noCaps}},
+		{"tools/list without protocolVersion", map[string]any{"_meta": noVersion}},
+	} {
+		// A dual-era server may switch the whole connection to legacy on such a
+		// request, so each probe gets its own process and never taints later checks.
+		s.close()
+		s.wantError(Check{ID: "modern.missing-meta"}, p.what, "tools/list", p.params, -32602)
+	}
+	s.close()
+	found := s.checks[first:]
+	if !slices.ContainsFunc(found, func(c Check) bool { return c.Status == Finding }) || !s.alsoLegacy() {
+		return
+	}
+	// Serving these as legacy requests is a defensible choice for a dual-era
+	// server, so it is for a human to judge, not a confirmed bug.
+	for i := range found {
+		if found[i].Status == Finding {
+			found[i].Status = Suspicious
+			found[i].Detail += " (server also answers legacy initialize, so it may be serving this as a legacy request)"
+		}
+	}
+}
+
+// alsoLegacy reports whether the server completes a legacy initialize on a fresh process.
+func (s *session) alsoLegacy() bool {
+	s.close()
+	defer s.close()
+	if s.ensure() != nil {
+		return false
+	}
+	_, err := s.initialize()
+	return err == nil
 }
 
 // unsupportedVersion: an unknown version must get UnsupportedProtocolVersionError

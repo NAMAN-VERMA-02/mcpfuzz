@@ -30,7 +30,7 @@ declare -A cmd=(
 
 for name in filesystem memory everything fetch git; do
   # 60 s per call: the Python servers need about 15 s to start on a cold cache.
-  MEMORY_FILE_PATH="$S/work/memory.jsonl" $bin scan --timeout 60s --json "$out/$name.json" -- ${cmd[$name]} > "$out/$name.txt"
+  MEMORY_FILE_PATH="$S/work/memory.jsonl" $bin scan --run-on-host --timeout 60s --json "$out/$name.json" -- ${cmd[$name]} > "$out/$name.txt"
   echo "$name: exit $?"
 done
 

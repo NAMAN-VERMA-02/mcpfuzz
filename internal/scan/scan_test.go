@@ -42,10 +42,14 @@ func fake(mode string) {
 		fmt.Println("starting up...")
 	}
 	sc := bufio.NewScanner(os.Stdin)
+	legacy := false // "sticky": set by the first request without _meta, as the 2.x TypeScript SDK does
 	for sc.Scan() {
 		var r struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params struct {
+				Meta map[string]any `json:"_meta"`
+			} `json:"params"`
 		}
 		_ = json.Unmarshal(sc.Bytes(), &r)
 		if mode == "silent" || mode == "junk" || len(r.ID) == 0 {
@@ -53,6 +57,20 @@ func fake(mode string) {
 		}
 		if r.Method == "server/discover" {
 			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}`+"\n", r.ID)
+			continue
+		}
+		if mode == "sticky" {
+			legacy = legacy || r.Params.Meta == nil
+			switch {
+			case r.Method == "initialize":
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s"}}}`+"\n", r.ID)
+			case !legacy && r.Params.Meta["io.modelcontextprotocol/protocolVersion"] == "1900-01-01":
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32022,"message":"v","data":{"supported":["2026-07-28"]}}}`+"\n", r.ID)
+			case r.Method == "tools/list":
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[]}}`+"\n", r.ID)
+			default:
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no"}}`+"\n", r.ID)
+			}
 			continue
 		}
 		if mode == "wrongid" {
@@ -167,6 +185,18 @@ func TestModernOnlyServerRejectsMissingMeta(t *testing.T) {
 	rep = run(t, server("vulnerable", "-era", "modern"), Options{})
 	if !has(rep, "modern.missing-meta", Finding) {
 		t.Fatalf("vulnerable server accepts requests without _meta but no finding\n%s", dump(rep))
+	}
+}
+
+// The false findings seen on the reference servers: one probe switched the
+// connection to legacy and every later check was judged against that.
+func TestMetaProbesDoNotTaintLaterChecks(t *testing.T) {
+	rep := run(t, fakeServer(t, "sticky"), Options{})
+	if !has(rep, "modern.unsupported-version", Pass) || !has(rep, "tools.list", Pass) {
+		t.Fatalf("meta-less probe leaked into later checks\n%s", dump(rep))
+	}
+	if !has(rep, "modern.missing-meta", Suspicious) || has(rep, "modern.missing-meta", Finding) || rep.Verdict != VerdictPass {
+		t.Fatalf("dual-era legacy handling must be SUSPICIOUS, not a finding\n%s", dump(rep))
 	}
 }
 

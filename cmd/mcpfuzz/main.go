@@ -22,6 +22,9 @@ const usage = `mcpfuzz scans an MCP server over stdio for spec-conformance bugs 
 Usage:
   mcpfuzz scan [flags] -- <server command...>
 
+The server is untrusted code. Give --image to run it isolated in Docker, or
+--run-on-host to run it directly on this machine with your user's rights.
+
 Passive (the default) detects the protocol era, checks conformance, lists every
 tool and analyses schemas and descriptions. It calls no tools.
 
@@ -53,6 +56,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	root := fs.String("allowed-root", "", "directory the server may touch, as the container sees it, e.g. /work")
 	owner := fs.Bool("i-own-this-target", false, "confirm you own or are authorised to test this server")
 	image := fs.String("image", "", "run the server command inside this local Docker image, isolated")
+	onHost := fs.Bool("run-on-host", false, "run the server directly on this machine, unisolated (only for code you trust)")
 	jsonOut := fs.String("json", "", "write the JSON report to this file")
 	timeout := fs.Duration("timeout", 10*time.Second, "deadline for each call")
 	if err := fs.Parse(args); err != nil {
@@ -86,6 +90,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	} else if len(tools) > 0 || *root != "" {
 		return fail("--allow-tools and --allowed-root only apply with --active")
+	}
+	if (*image == "") != *onHost {
+		return fail("choose where the server runs: --image <docker image> (isolated), or --run-on-host if you trust its code")
 	}
 	if *timeout <= 0 {
 		return fail("--timeout must be positive")

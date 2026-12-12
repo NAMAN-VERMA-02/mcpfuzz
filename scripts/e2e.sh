@@ -35,7 +35,7 @@ for era in legacy modern; do
 done
 
 # Active mode on a target that is not isolated must never pass.
-expect 2 "fixed/unisolated-active" "$bin" scan --active --allow-tools echo --allowed-root /work \
+expect 2 "fixed/unisolated-active" "$bin" scan --run-on-host --active --allow-tools echo --allowed-root /work \
   --i-own-this-target -- "$fixed" -era modern -root .
 
 [ "$fail" -eq 0 ] && echo "e2e: all expectations met"

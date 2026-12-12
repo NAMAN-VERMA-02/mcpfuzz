@@ -17,9 +17,9 @@ attacker. A server must not be able to:
 
 ## Limits
 
-- **A passive scan without `--image` runs the server on your machine** with your
+- **`--run-on-host` runs the server on your machine** with your
   privileges. Passive means mcpfuzz calls no tools. It does not make an untrusted
-  server safe to start. Use `--image` for anything you don't trust.
+  server safe to start, which is why it has to be asked for. Use `--image` for anything you don't trust.
 - **Docker is not a VM.** The container shares the host kernel. A kernel exploit
   escapes it.
 - **The work directory is writable and has no quota.** A hostile server can fill it.

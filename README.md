@@ -12,12 +12,14 @@ crashes, hangs.
 
 ## Try it in one minute
 
-You need Go. Passive scans need nothing else.
+You need Go. Passive scans need nothing else. `--run-on-host` is required to run a
+server outside Docker, because even a passive scan executes the server's code with
+your user's rights. Use it only on code you trust; otherwise give `--image`.
 
 ```bash
 go build -o bin/ ./cmd/mcpfuzz ./testservers/vulnerable ./testservers/fixed
-bin/mcpfuzz scan -- bin/vulnerable -era modern   # FINDINGS: it accepts requests without the required _meta
-bin/mcpfuzz scan -- bin/fixed -era legacy        # PASS
+bin/mcpfuzz scan --run-on-host -- bin/vulnerable -era modern   # FINDINGS: it accepts requests without the required _meta
+bin/mcpfuzz scan --run-on-host -- bin/fixed -era legacy        # PASS
 ```
 
 Active scans send attack payloads, so the server must run isolated in Docker:
@@ -73,7 +75,7 @@ back to `initialize`. If neither answers, the scan is `INCONCLUSIVE`.
 | Check | Era | Passes when |
 |---|---|---|
 | `modern.discover` | modern | `server/discover` returns `resultType: "complete"`, `supportedVersions` and `capabilities` |
-| `modern.missing-meta` | modern | a request missing `_meta`, its `protocolVersion` or its `clientCapabilities` is rejected with -32602 |
+| `modern.missing-meta` | modern | a request missing `_meta`, its `protocolVersion` or its `clientCapabilities` is rejected with -32602. `SUSPICIOUS` instead if the server also speaks legacy |
 | `modern.unsupported-version` | modern | an unknown version gets -32022 with `data.supported` |
 | `legacy.initialize`, `legacy.ping` | legacy | the handshake returns version, capabilities and `serverInfo`; `ping` returns `{}` |
 | `unknown-method` | both | an unknown method gets -32601 |

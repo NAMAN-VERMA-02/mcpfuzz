@@ -81,7 +81,10 @@ Two changes the real servers show are needed:
 2. Tell "does not support the modern era" from "supports both eras". A server that
    serves both will always look wrong to a check that assumes modern-only.
 
-Neither change is in this commit. Until then, `FINDINGS` on a dual-era server should
+Neither change was in the version scanned here. Both were made on 2026-12-13 (each
+`modern.missing-meta` probe runs on its own process, and is only `SUSPICIOUS` on a server
+that also speaks legacy); these servers have not been re-scanned since.
+In these results, `FINDINGS` on a dual-era server should
 be read with the `.fresh.txt` replay next to it.
 
 ## What this does not cover
