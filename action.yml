@@ -1,0 +1,84 @@
+name: mcpfuzz
+description: >-
+  Check your MCP server for protocol conformance (2026-07-28 and legacy eras) on every push,
+  with a passive scan that calls no tools.
+author: NAMAN-VERMA-02
+branding:
+  icon: shield
+  color: blue
+
+# Usage, in the MCP server's own repository:
+#
+#   - uses: actions/checkout@v7
+#   - run: npm ci && npm run build          # whatever builds your server
+#   - uses: NAMAN-VERMA-02/mcpfuzz@v0
+#     with:
+#       command: node dist/index.js        # how to start the server over stdio
+#
+# The scan runs your server on the runner (`--run-on-host`): only point it at code from this
+# repository. Active probes (attack payloads) need Docker isolation and are not run here.
+
+inputs:
+  command:
+    description: The command that starts the MCP server over stdio, e.g. `node dist/index.js` or `uv run my-server`.
+    required: true
+  timeout:
+    description: Deadline for each call. Raise it for servers that start slowly (Python servers on a cold cache can take 15 s).
+    required: false
+    default: 30s
+  fail-on:
+    description: "When to fail the job: `findings` (default), `inconclusive` (findings or an unchecked part), or `never`."
+    required: false
+    default: findings
+  working-directory:
+    description: Directory to start the server in.
+    required: false
+    default: .
+
+outputs:
+  verdict:
+    description: PASS, FINDINGS, INCONCLUSIVE or ERROR.
+    value: ${{ steps.scan.outputs.verdict }}
+  exit-code:
+    description: "mcpfuzz's exit code: 0 pass, 1 findings, 2 inconclusive, 3 could not run."
+    value: ${{ steps.scan.outputs.exit-code }}
+  report:
+    description: Path to the JSON report.
+    value: ${{ steps.scan.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    - name: Build mcpfuzz
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: go build -o "$RUNNER_TEMP/mcpfuzz-bin/" ./cmd/mcpfuzz
+    - name: Scan the MCP server
+      id: scan
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MCP_COMMAND: ${{ inputs.command }}
+        MCP_TIMEOUT: ${{ inputs.timeout }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        bin="$RUNNER_TEMP/mcpfuzz-bin/mcpfuzz"; [ -x "$bin.exe" ] && bin="$bin.exe"
+        report="$RUNNER_TEMP/mcpfuzz-report.json"
+        # MCP_COMMAND is split into words on purpose: it is a command line written by the workflow author.
+        set +e
+        "$bin" scan --run-on-host --timeout "$MCP_TIMEOUT" --json "$report" -- $MCP_COMMAND | tee "$RUNNER_TEMP/mcpfuzz.txt"
+        code=${PIPESTATUS[0]}
+        set -e
+        case $code in 0) v=PASS ;; 1) v=FINDINGS ;; 2) v=INCONCLUSIVE ;; *) v=ERROR ;; esac
+        { echo "verdict=$v"; echo "exit-code=$code"; echo "report=$report"; } >> "$GITHUB_OUTPUT"
+        { echo "### mcpfuzz: $v"; echo; echo '```text'; cat "$RUNNER_TEMP/mcpfuzz.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        case "$FAIL_ON" in
+          never) exit 0 ;;
+          inconclusive) [ "$code" -eq 0 ] || exit "$code" ;;
+          findings) [ "$code" -ne 1 ] && [ "$code" -ne 3 ] || exit "$code" ;;
+          *) echo "::error::fail-on must be findings, inconclusive or never"; exit 3 ;;
+        esac

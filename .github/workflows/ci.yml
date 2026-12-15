@@ -48,3 +48,34 @@ jobs:
           go-version: stable
       - name: Vulnerable gets FINDINGS, fixed gets PASS, in both eras
         run: bash scripts/e2e.sh
+
+  # The GitHub Action, used the way an MCP server's own CI would use it.
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+      - run: go build -o bin/ ./testservers/fixed ./testservers/vulnerable
+      - name: Fixed server passes
+        id: fixed
+        uses: ./
+        with:
+          command: bin/fixed -era modern
+      - name: Vulnerable server is caught
+        id: vulnerable
+        uses: ./
+        continue-on-error: true
+        with:
+          command: bin/vulnerable -era modern
+      - name: Check the verdicts
+        shell: bash
+        run: |
+          echo "fixed=${{ steps.fixed.outputs.verdict }} vulnerable=${{ steps.vulnerable.outputs.verdict }}"
+          [ "${{ steps.fixed.outputs.verdict }}" = PASS ] && [ "${{ steps.vulnerable.outputs.verdict }}" = FINDINGS ] \
+            && [ "${{ steps.vulnerable.outcome }}" = failure ]
