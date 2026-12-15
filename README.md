@@ -139,13 +139,18 @@ First run, November 2026: passive scans of five reference servers from
 `modelcontextprotocol/servers`, started locally with no tool calls. Details,
 versions and exact commands are in [results/real-servers-2026-11.md](results/real-servers-2026-11.md).
 
-| Server | Version | Verdict | After checking by hand |
+| Server | Version | First run | Re-scan after fixes (2026-12-15) |
 |---|---|---|---|
-| filesystem | 2.4.0 | FINDINGS | 2 of 3 findings were mcpfuzz's own probe order; 1 open spec question |
-| memory | 2.2.1 | FINDINGS | same as filesystem |
-| everything | 2.3.1 | FINDINGS | same as filesystem |
-| fetch | 2026.11.18 | PASS | |
-| git | 2026.11.18 | PASS | |
+| filesystem | 2.4.0 | FINDINGS (2 of 3 were mcpfuzz's own probe order) | PASS, 2 `SUSPICIOUS` |
+| memory | 2.2.1 | FINDINGS (same) | PASS, 2 `SUSPICIOUS` |
+| everything | 2.3.1 | FINDINGS (same) | PASS, 3 `SUSPICIOUS` |
+| fetch | 2026.11.18 | PASS | PASS |
+| git | 2026.11.18 | PASS | PASS |
+
+The first run exposed two mcpfuzz bugs (shared process state between probes, and
+assuming a modern server is modern-only); after fixing them, none of the five gets a
+false `FINDINGS`. The remaining `SUSPICIOUS` items are an open spec question about
+dual-era servers, explained in the results page.
 
 No server bug was confirmed. Active scans (path traversal, shell injection) were
 **not** run on any of them, because they need Docker. The demo servers in

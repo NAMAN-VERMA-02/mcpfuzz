@@ -1,13 +1,13 @@
 {
-  "verdict": "FINDINGS",
-  "exit_code": 1,
+  "verdict": "PASS",
+  "exit_code": 0,
   "era": "modern",
   "protocol_version": "2026-07-28",
   "mode": "passive",
   "isolated": false,
   "target": [
-    "D:/mcpfuzz-sandbox/node/node_modules/.bin/mcp-server-filesystem",
-    "D:/mcpfuzz-sandbox/work"
+    "C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/.bin/mcp-server-filesystem",
+    "C:/Users/naman/AppData/Local/Temp/mcpsandbox/work"
   ],
   "tools": [
     {
@@ -199,27 +199,25 @@
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list with no _meta: accepted, want error -32602",
+      "status": "SUSPICIOUS",
+      "detail": "tools/list with no _meta: accepted, want error -32602 (server also answers legacy initialize, so it may be serving this as a legacy request)",
       "evidence": "{\"result\":{\"tools\":[{\"name\":\"read_file\",\"title\":\"Read File (Deprecated)\",\"description\":\"Read the complete contents of a file as text. DEPRECATED: Use read_text_file instead.\",\"inputSchema\":{\"type\":\"ob…"
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list without clientCapabilities: accepted, want error -32602",
-      "evidence": "{\"result\":{\"tools\":[{\"name\":\"read_file\",\"title\":\"Read File (Deprecated)\",\"description\":\"Read the complete contents of a file as text. DEPRECATED: Use read_text_file instead.\",\"inputSchema\":{\"type\":\"ob…"
+      "status": "PASS",
+      "detail": "tools/list without clientCapabilities: rejected with -32602"
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list without protocolVersion: accepted, want error -32602",
+      "status": "SUSPICIOUS",
+      "detail": "tools/list without protocolVersion: accepted, want error -32602 (server also answers legacy initialize, so it may be serving this as a legacy request)",
       "evidence": "{\"result\":{\"tools\":[{\"name\":\"read_file\",\"title\":\"Read File (Deprecated)\",\"description\":\"Read the complete contents of a file as text. DEPRECATED: Use read_text_file instead.\",\"inputSchema\":{\"type\":\"ob…"
     },
     {
       "id": "modern.unsupported-version",
-      "status": "FINDING",
-      "detail": "tools/list with protocol version 1900-01-01: accepted, want error -32022",
-      "evidence": "{\"result\":{\"tools\":[{\"name\":\"read_file\",\"title\":\"Read File (Deprecated)\",\"description\":\"Read the complete contents of a file as text. DEPRECATED: Use read_text_file instead.\",\"inputSchema\":{\"type\":\"ob…"
+      "status": "PASS",
+      "detail": "tools/list with protocol version 1900-01-01: rejected with -32022"
     },
     {
       "id": "unknown-method",
@@ -228,8 +226,8 @@
     },
     {
       "id": "tools.list",
-      "status": "FINDING",
-      "detail": "tools/list page 1: resultType must be \"complete\"; tools/list page 1: ttlMs must be a non-negative integer; tools/list page 1: cacheScope must be \"public\" or \"private\""
+      "status": "PASS",
+      "detail": "16 tools over 1 page(s)"
     },
     {
       "id": "tools.schema",
@@ -328,8 +326,8 @@
       "detail": "inputSchema is an object schema"
     }
   ],
-  "server_stderr": "Secure MCP Filesystem Server running on stdio Effective allowed directories (from the command line):   D:\\mcpfuzz-sandbox\\work ",
+  "server_stderr": "Secure MCP Filesystem Server running on stdio Effective allowed directories (from the command line):   C:\\Users\\naman\\AppData\\Local\\Temp\\mcpsandbox\\work Transport error: UnsupportedProtocolVersionError [ProtocolError]: Unsupported protocol version: 1900-01-01     at processMessage (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:455:20)     at pump (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:541:12)     at wire.onmessage (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:562:3)     at StdioServerTransport.processReadBuffer (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:84:20)     at Socket._ondata (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:49:9)     at Socket.emit (node:events:508:28)     at addChunk (node:internal/streams/readable:559:12)     at readableAddChunkPushByteMode (node:internal/streams/readable:510:3)     at Readable.push (node:internal/streams/readable:390:5)     at Pipe.onStreamRead (node:internal/stream_base_commons:189:23) {   code: -32022,   data: { supported: [ '2026-07-28' ], requested: '1900-01-01' } } ",
   "scanner": "mcpfuzz 0.1.0",
-  "started": "2026-11-25T19:27:10.2681771Z",
-  "seconds": 5.6256899
+  "started": "2026-12-15T16:47:03.2567043Z",
+  "seconds": 6.7373587
 }

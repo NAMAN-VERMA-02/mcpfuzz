@@ -1,12 +1,12 @@
 {
-  "verdict": "FINDINGS",
-  "exit_code": 1,
+  "verdict": "PASS",
+  "exit_code": 0,
   "era": "modern",
   "protocol_version": "2026-07-28",
   "mode": "passive",
   "isolated": false,
   "target": [
-    "D:/mcpfuzz-sandbox/node/node_modules/.bin/mcp-server-memory"
+    "C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/.bin/mcp-server-memory"
   ],
   "tools": [
     {
@@ -102,27 +102,25 @@
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list with no _meta: accepted, want error -32602",
+      "status": "SUSPICIOUS",
+      "detail": "tools/list with no _meta: accepted, want error -32602 (server also answers legacy initialize, so it may be serving this as a legacy request)",
       "evidence": "{\"result\":{\"tools\":[{\"name\":\"create_entities\",\"title\":\"Create Entities\",\"description\":\"Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier e…"
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list without clientCapabilities: accepted, want error -32602",
-      "evidence": "{\"result\":{\"tools\":[{\"name\":\"create_entities\",\"title\":\"Create Entities\",\"description\":\"Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier e…"
+      "status": "PASS",
+      "detail": "tools/list without clientCapabilities: rejected with -32602"
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list without protocolVersion: accepted, want error -32602",
+      "status": "SUSPICIOUS",
+      "detail": "tools/list without protocolVersion: accepted, want error -32602 (server also answers legacy initialize, so it may be serving this as a legacy request)",
       "evidence": "{\"result\":{\"tools\":[{\"name\":\"create_entities\",\"title\":\"Create Entities\",\"description\":\"Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier e…"
     },
     {
       "id": "modern.unsupported-version",
-      "status": "FINDING",
-      "detail": "tools/list with protocol version 1900-01-01: accepted, want error -32022",
-      "evidence": "{\"result\":{\"tools\":[{\"name\":\"create_entities\",\"title\":\"Create Entities\",\"description\":\"Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier e…"
+      "status": "PASS",
+      "detail": "tools/list with protocol version 1900-01-01: rejected with -32022"
     },
     {
       "id": "unknown-method",
@@ -131,8 +129,8 @@
     },
     {
       "id": "tools.list",
-      "status": "FINDING",
-      "detail": "tools/list page 1: resultType must be \"complete\"; tools/list page 1: ttlMs must be a non-negative integer; tools/list page 1: cacheScope must be \"public\" or \"private\""
+      "status": "PASS",
+      "detail": "9 tools over 1 page(s)"
     },
     {
       "id": "tools.schema",
@@ -189,8 +187,8 @@
       "detail": "inputSchema is an object schema"
     }
   ],
-  "server_stderr": "Knowledge Graph MCP Server running on stdio ",
+  "server_stderr": "Knowledge Graph MCP Server running on stdio Transport error: UnsupportedProtocolVersionError [ProtocolError]: Unsupported protocol version: 1900-01-01     at processMessage (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:455:20)     at pump (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:541:12)     at wire.onmessage (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:562:3)     at StdioServerTransport.processReadBuffer (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:84:20)     at Socket._ondata (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:49:9)     at Socket.emit (node:events:508:28)     at addChunk (node:internal/streams/readable:559:12)     at readableAddChunkPushByteMode (node:internal/streams/readable:510:3)     at Readable.push (node:internal/streams/readable:390:5)     at Pipe.onStreamRead (node:internal/stream_base_commons:189:23) {   code: -32022,   data: { supported: [ '2026-07-28' ], requested: '1900-01-01' } } ",
   "scanner": "mcpfuzz 0.1.0",
-  "started": "2026-11-25T19:27:16.0940233Z",
-  "seconds": 2.2505062000000002
+  "started": "2026-12-15T16:47:10.0825783Z",
+  "seconds": 5.0202914
 }

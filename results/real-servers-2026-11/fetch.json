@@ -6,7 +6,7 @@
   "mode": "passive",
   "isolated": false,
   "target": [
-    "D:/mcpfuzz-sandbox/uv-bin/mcp-server-fetch.exe"
+    "C:/Users/naman/AppData/Local/Temp/mcpsandbox/uv-bin/mcp-server-fetch.exe"
   ],
   "tools": [
     {
@@ -66,6 +66,6 @@
     }
   ],
   "scanner": "mcpfuzz 0.1.0",
-  "started": "2026-11-25T19:27:23.9589177Z",
-  "seconds": 21.1412989
+  "started": "2026-12-15T16:47:21.4109069Z",
+  "seconds": 29.2358383
 }

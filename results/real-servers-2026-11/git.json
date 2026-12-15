@@ -6,9 +6,9 @@
   "mode": "passive",
   "isolated": false,
   "target": [
-    "D:/mcpfuzz-sandbox/uv-bin/mcp-server-git.exe",
+    "C:/Users/naman/AppData/Local/Temp/mcpsandbox/uv-bin/mcp-server-git.exe",
     "--repository",
-    "D:/mcpfuzz-sandbox/work/repo"
+    "C:/Users/naman/AppData/Local/Temp/mcpsandbox/work/repo"
   ],
   "tools": [
     {
@@ -302,6 +302,6 @@
     }
   ],
   "scanner": "mcpfuzz 0.1.0",
-  "started": "2026-11-25T19:27:45.2562647Z",
-  "seconds": 9.9136603
+  "started": "2026-12-15T16:47:50.7289833Z",
+  "seconds": 23.8033253
 }

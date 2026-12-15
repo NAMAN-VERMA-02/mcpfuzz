@@ -83,9 +83,34 @@ Two changes the real servers show are needed:
 
 Neither change was in the version scanned here. Both were made on 2026-12-13 (each
 `modern.missing-meta` probe runs on its own process, and is only `SUSPICIOUS` on a server
-that also speaks legacy); these servers have not been re-scanned since.
-In these results, `FINDINGS` on a dual-era server should
-be read with the `.fresh.txt` replay next to it.
+that also speaks legacy). The servers were re-scanned with that version; see
+[Re-scan after the fixes](#re-scan-after-the-fixes-2026-12-15). The raw reports in
+`real-servers-2026-11/` are now from the re-scan; the first run's reports are in git at
+commit `4e08ec1`.
+
+## Re-scan after the fixes (2026-12-15)
+
+Same pinned server versions, same script (`scripts/real-servers.sh`), mcpfuzz at commit
+`4e08ec1`, same machine.
+
+| Server | First run | Re-scan | Checks passed | Still reported |
+|---|---|---|---|---|
+| filesystem | FINDINGS | **PASS** | 21 | 2 `SUSPICIOUS` (the open `_meta` question) |
+| memory | FINDINGS | **PASS** | 14 | 2 `SUSPICIOUS` (the open `_meta` question) |
+| everything | FINDINGS | **PASS** | 27 | 2 `SUSPICIOUS` (the open `_meta` question), 1 `SUSPICIOUS` annotation |
+| fetch | PASS | **PASS** | 8 | |
+| git | PASS | **PASS** | 21 | |
+
+The two artifacts are gone: run on a fresh process, the bad-version and `tools/list`
+result checks pass on all three Node servers, matching the `.fresh.txt` replays. The
+open question below is now reported as `SUSPICIOUS` and no longer changes the verdict.
+`everything` now lists 22 tools instead of 16; most likely the first run's poisoned
+connection was answering as a legacy server, which hides tools added for the modern era
+(for example `trigger-url-elicitation`). That explanation was not checked further.
+
+**So on these five servers mcpfuzz now gives no false `FINDINGS`, and it also found no
+server bug.** That is five servers and one run each, all passive; it says nothing about
+active mode or about third-party servers.
 
 ## What this does not cover
 

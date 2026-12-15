@@ -1,12 +1,12 @@
 {
-  "verdict": "FINDINGS",
-  "exit_code": 1,
+  "verdict": "PASS",
+  "exit_code": 0,
   "era": "modern",
   "protocol_version": "2026-07-28",
   "mode": "passive",
   "isolated": false,
   "target": [
-    "D:/mcpfuzz-sandbox/node/node_modules/.bin/mcp-server-everything",
+    "C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/.bin/mcp-server-everything",
     "stdio"
   ],
   "tools": [
@@ -140,7 +140,16 @@
       ]
     },
     {
-      "name": "toggle-simulated-logging",
+      "name": "get-roots-list",
+      "claimed_annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "trigger-elicitation-request",
       "claimed_annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -149,7 +158,55 @@
       }
     },
     {
-      "name": "toggle-subscriber-updates",
+      "name": "trigger-multi-step-elicitation",
+      "claimed_annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "trigger-url-elicitation",
+      "claimed_annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "risky_params": [
+        "url (path-like, unconstrained)"
+      ]
+    },
+    {
+      "name": "trigger-sampling-request",
+      "claimed_annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "simulate-research-query",
+      "claimed_annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "trigger-sampling-request-async",
+      "claimed_annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "trigger-elicitation-request-async",
       "claimed_annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -166,27 +223,25 @@
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list with no _meta: accepted, want error -32602",
+      "status": "SUSPICIOUS",
+      "detail": "tools/list with no _meta: accepted, want error -32602 (server also answers legacy initialize, so it may be serving this as a legacy request)",
       "evidence": "{\"result\":{\"tools\":[{\"name\":\"echo\",\"title\":\"Echo Tool\",\"description\":\"Echoes back the input string\",\"inputSchema\":{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\"…"
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list without clientCapabilities: accepted, want error -32602",
-      "evidence": "{\"result\":{\"tools\":[{\"name\":\"echo\",\"title\":\"Echo Tool\",\"description\":\"Echoes back the input string\",\"inputSchema\":{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\"…"
+      "status": "PASS",
+      "detail": "tools/list without clientCapabilities: rejected with -32602"
     },
     {
       "id": "modern.missing-meta",
-      "status": "FINDING",
-      "detail": "tools/list without protocolVersion: accepted, want error -32602",
+      "status": "SUSPICIOUS",
+      "detail": "tools/list without protocolVersion: accepted, want error -32602 (server also answers legacy initialize, so it may be serving this as a legacy request)",
       "evidence": "{\"result\":{\"tools\":[{\"name\":\"echo\",\"title\":\"Echo Tool\",\"description\":\"Echoes back the input string\",\"inputSchema\":{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\"…"
     },
     {
       "id": "modern.unsupported-version",
-      "status": "FINDING",
-      "detail": "tools/list with protocol version 1900-01-01: accepted, want error -32022",
-      "evidence": "{\"result\":{\"tools\":[{\"name\":\"echo\",\"title\":\"Echo Tool\",\"description\":\"Echoes back the input string\",\"inputSchema\":{\"type\":\"object\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"properties\"…"
+      "status": "PASS",
+      "detail": "tools/list with protocol version 1900-01-01: rejected with -32022"
     },
     {
       "id": "unknown-method",
@@ -195,8 +250,8 @@
     },
     {
       "id": "tools.list",
-      "status": "FINDING",
-      "detail": "tools/list page 1: resultType must be \"complete\"; tools/list page 1: ttlMs must be a non-negative integer; tools/list page 1: cacheScope must be \"public\" or \"private\""
+      "status": "PASS",
+      "detail": "22 tools over 1 page(s)"
     },
     {
       "id": "tools.schema",
@@ -292,18 +347,54 @@
     {
       "id": "tools.schema",
       "status": "PASS",
-      "tool": "toggle-simulated-logging",
+      "tool": "get-roots-list",
       "detail": "inputSchema is an object schema"
     },
     {
       "id": "tools.schema",
       "status": "PASS",
-      "tool": "toggle-subscriber-updates",
+      "tool": "trigger-elicitation-request",
+      "detail": "inputSchema is an object schema"
+    },
+    {
+      "id": "tools.schema",
+      "status": "PASS",
+      "tool": "trigger-multi-step-elicitation",
+      "detail": "inputSchema is an object schema"
+    },
+    {
+      "id": "tools.schema",
+      "status": "PASS",
+      "tool": "trigger-url-elicitation",
+      "detail": "inputSchema is an object schema"
+    },
+    {
+      "id": "tools.schema",
+      "status": "PASS",
+      "tool": "trigger-sampling-request",
+      "detail": "inputSchema is an object schema"
+    },
+    {
+      "id": "tools.schema",
+      "status": "PASS",
+      "tool": "simulate-research-query",
+      "detail": "inputSchema is an object schema"
+    },
+    {
+      "id": "tools.schema",
+      "status": "PASS",
+      "tool": "trigger-sampling-request-async",
+      "detail": "inputSchema is an object schema"
+    },
+    {
+      "id": "tools.schema",
+      "status": "PASS",
+      "tool": "trigger-elicitation-request-async",
       "detail": "inputSchema is an object schema"
     }
   ],
-  "server_stderr": "Starting default (STDIO) server... ",
+  "server_stderr": "Starting default (STDIO) server... Transport error: UnsupportedProtocolVersionError [ProtocolError]: Unsupported protocol version: 1900-01-01     at processMessage (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:455:20)     at pump (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:541:12)     at wire.onmessage (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:562:3)     at StdioServerTransport.processReadBuffer (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:84:20)     at Socket._ondata (file:///C:/Users/naman/AppData/Local/Temp/mcpsandbox/node/node_modules/@modelcontextprotocol/server/dist/stdio.mjs:49:9)     at Socket.emit (node:events:508:28)     at addChunk (node:internal/streams/readable:559:12)     at readableAddChunkPushByteMode (node:internal/streams/readable:510:3)     at Readable.push (node:internal/streams/readable:390:5)     at Pipe.onStreamRead (node:internal/stream_base_commons:189:23) {   code: -32022,   data: { supported: [ '2026-07-28' ], requested: '1900-01-01' } } ",
   "scanner": "mcpfuzz 0.1.0",
-  "started": "2026-11-25T19:27:18.4695149Z",
-  "seconds": 5.3803847000000005
+  "started": "2026-12-15T16:47:15.1859134Z",
+  "seconds": 6.1565994
 }
