@@ -38,6 +38,29 @@ each finding catches in [testservers/internal/server](testservers/internal/serve
 exit code. CI runs it on every push, because if mcpfuzz could not tell these two
 servers apart, none of its other verdicts would mean anything.
 
+## Check your own server in CI
+
+Add one step to your MCP server's workflow. It builds mcpfuzz, starts your server over
+stdio, runs the passive checks (no tool is called) and fails the job on `FINDINGS`. The
+full report lands in the job summary.
+
+```yaml
+- uses: actions/checkout@v7
+- run: npm ci && npm run build            # whatever builds your server
+- uses: NAMAN-VERMA-02/mcpfuzz@v0
+  with:
+    command: node dist/index.js          # how your server starts over stdio
+    # timeout: 60s                       # for servers that start slowly
+    # fail-on: inconclusive              # also fail when part of the scan could not run
+```
+
+Outputs: `verdict` (`PASS`, `FINDINGS`, `INCONCLUSIVE`, `ERROR`), `exit-code`, `report`
+(path to the JSON report). This repository's CI runs the action against its own fixed
+and vulnerable test servers on Linux and Windows, so the action itself is tested.
+
+To run it locally without building: `go install github.com/NAMAN-VERMA-02/mcpfuzz/cmd/mcpfuzz@latest`,
+or download a binary from the releases page.
+
 ## Verdicts
 
 | Verdict | Meaning | Exit code |
