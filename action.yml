@@ -20,8 +20,13 @@ branding:
 
 inputs:
   command:
-    description: The command that starts the MCP server over stdio, e.g. `node dist/index.js` or `uv run my-server`.
-    required: true
+    description: The command that starts the MCP server over stdio, e.g. `node dist/index.js` or `uv run my-server`. Give this or `url`.
+    required: false
+    default: ""
+  url:
+    description: The address of a Streamable HTTP server that an earlier step started, e.g. `http://localhost:3000/mcp`.
+    required: false
+    default: ""
   timeout:
     description: Deadline for each call. Raise it for servers that start slowly (Python servers on a cold cache can take 15 s).
     required: false
@@ -63,14 +68,17 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         MCP_COMMAND: ${{ inputs.command }}
+        MCP_URL: ${{ inputs.url }}
         MCP_TIMEOUT: ${{ inputs.timeout }}
         FAIL_ON: ${{ inputs.fail-on }}
       run: |
         bin="$RUNNER_TEMP/mcpfuzz-bin/mcpfuzz"; [ -x "$bin.exe" ] && bin="$bin.exe"
         report="$RUNNER_TEMP/mcpfuzz-report.json"
         # MCP_COMMAND is split into words on purpose: it is a command line written by the workflow author.
+        if [ -n "$MCP_COMMAND" ] && [ -n "$MCP_URL" ]; then echo "::error::give command or url, not both"; exit 3; fi
+        if [ -n "$MCP_URL" ]; then target=(--url "$MCP_URL"); else target=(--run-on-host -- $MCP_COMMAND); fi
         set +e
-        "$bin" scan --run-on-host --timeout "$MCP_TIMEOUT" --json "$report" -- $MCP_COMMAND | tee "$RUNNER_TEMP/mcpfuzz.txt"
+        "$bin" scan --timeout "$MCP_TIMEOUT" --json "$report" "${target[@]}" | tee "$RUNNER_TEMP/mcpfuzz.txt"
         code=${PIPESTATUS[0]}
         set -e
         case $code in 0) v=PASS ;; 1) v=FINDINGS ;; 2) v=INCONCLUSIVE ;; *) v=ERROR ;; esac

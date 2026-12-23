@@ -73,9 +73,19 @@ jobs:
         continue-on-error: true
         with:
           command: bin/vulnerable -era modern
+      - name: Start the fixed server over HTTP
+        shell: bash
+        run: |
+          bin/fixed -era modern -http 8931 > http.log 2>&1 &
+          for _ in $(seq 20); do grep -q /mcp http.log && exit 0; sleep 0.5; done; cat http.log; exit 1
+      - name: Fixed server passes over HTTP
+        id: http
+        uses: ./
+        with:
+          url: http://127.0.0.1:8931/mcp
       - name: Check the verdicts
         shell: bash
         run: |
           echo "fixed=${{ steps.fixed.outputs.verdict }} vulnerable=${{ steps.vulnerable.outputs.verdict }}"
-          [ "${{ steps.fixed.outputs.verdict }}" = PASS ] && [ "${{ steps.vulnerable.outputs.verdict }}" = FINDINGS ] \
+          [ "${{ steps.http.outputs.verdict }}" = PASS ] && [ "${{ steps.fixed.outputs.verdict }}" = PASS ] && [ "${{ steps.vulnerable.outputs.verdict }}" = FINDINGS ] \
             && [ "${{ steps.vulnerable.outcome }}" = failure ]
