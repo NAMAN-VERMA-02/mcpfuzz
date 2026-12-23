@@ -1,5 +1,5 @@
-// Package scan checks an MCP server over stdio for spec-conformance bugs and
-// security problems. It trusts nothing the server says about itself: a check
+// Package scan checks an MCP server, over stdio or Streamable HTTP, for
+// spec-conformance bugs and security problems. It trusts nothing the server says about itself: a check
 // passes only when the server's observed behaviour shows it.
 package scan
 
@@ -15,7 +15,7 @@ import (
 )
 
 // Version is reported to servers as clientInfo and written into reports.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // Status is the outcome of one check.
 type Status string
@@ -59,6 +59,7 @@ type Report struct {
 	Era             string     `json:"era,omitempty"`
 	ProtocolVersion string     `json:"protocol_version,omitempty"`
 	Mode            string     `json:"mode"`
+	Transport       string     `json:"transport"`
 	Isolated        bool       `json:"isolated"`
 	Target          []string   `json:"target"`
 	Tools           []ToolInfo `json:"tools"`
@@ -85,6 +86,8 @@ type Target struct {
 	// Command returns the argv for a fresh server process and a cleanup for it.
 	// It is called again whenever the server has to be restarted.
 	Command func() (argv []string, cleanup func())
+	// URL is the MCP endpoint of a server that is already running. It replaces Command.
+	URL string
 	// Sandbox is nil when the server is not isolated; active probes then refuse to run.
 	Sandbox *Sandbox
 }
@@ -108,7 +111,7 @@ type session struct {
 	t      Target
 	opt    Options
 	era    string // "legacy" or "modern" once detected
-	c      *rpc.Client
+	c      conn
 	checks []Check
 	stderr string
 	junk   int
@@ -127,10 +130,13 @@ func Run(t Target, opt Options) (*Report, error) {
 	}
 	defer s.close()
 
-	rep := &Report{Target: t.Display, Mode: "passive", Isolated: t.Sandbox != nil,
+	rep := &Report{Target: t.Display, Mode: "passive", Transport: "stdio", Isolated: t.Sandbox != nil,
 		Scanner: "mcpfuzz " + Version, Started: start.UTC(), Tools: []ToolInfo{}}
 	if opt.Active {
 		rep.Mode = "active"
+	}
+	if t.URL != "" {
+		rep.Transport = "http"
 	}
 	if info := s.detectEra(); info != nil {
 		rep.Era, rep.ProtocolVersion = s.era, info.version
@@ -183,6 +189,14 @@ func (s *session) add(c Check) {
 }
 
 func (s *session) start() error {
+	if s.t.URL != "" {
+		c, err := rpc.DialHTTP(s.t.URL, s.opt.Timeout)
+		if err != nil {
+			return err // a typed nil in s.c would not compare equal to nil
+		}
+		s.c = c
+		return nil
+	}
 	argv, cleanup := s.t.Command()
 	c, err := rpc.Start(argv, cleanup)
 	if err != nil {
@@ -248,7 +262,18 @@ func (s *session) call(method string, params map[string]any) (*rpc.Message, erro
 var errRestart = errors.New("could not restart the server")
 
 func (s *session) raw(method string, params any) (*rpc.Message, error) {
-	m, err := s.c.Call(method, params, s.opt.Timeout)
+	return s.rawWith(method, params, nil)
+}
+
+// rawWith is raw with some HTTP headers replaced.
+func (s *session) rawWith(method string, params any, headers map[string]string) (*rpc.Message, error) {
+	var m *rpc.Message
+	var err error
+	if h, ok := s.c.(*rpc.HTTPClient); ok {
+		m, err = h.CallWith(method, params, headers, s.opt.Timeout)
+	} else {
+		m, err = s.c.Call(method, params, s.opt.Timeout)
+	}
 	if err == rpc.ErrTimeout {
 		s.close() // a hung server may answer late; start clean next time
 	}
@@ -262,7 +287,10 @@ func (s *session) transport(c Check, what string, m *rpc.Message, err error) boo
 		return true
 	}
 	c.Status = Finding
+	var noRPC *rpc.NoRPCError
 	switch {
+	case errors.As(err, &noRPC):
+		c.Detail = what + ": " + err.Error()
 	case errors.Is(err, errRestart):
 		c.Status, c.Detail = Inconclusive, what+": "+err.Error()
 	case err == rpc.ErrTimeout:

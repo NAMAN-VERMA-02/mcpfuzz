@@ -1,4 +1,4 @@
-// Package server is a small dual-era MCP server over stdio, used to prove that
+// Package server is a small dual-era MCP server for stdio and HTTP, used to prove that
 // mcpfuzz can tell a vulnerable server from a fixed one. Both builds share this
 // code; every deliberate bug sits behind cfg.Vulnerable, so the difference is
 // visible in one place. Never deploy the vulnerable build.
@@ -33,10 +33,15 @@ func Main(vulnerable bool) {
 	c := config{vulnerable: vulnerable}
 	flag.StringVar(&c.era, "era", "both", "protocol era to speak: both, legacy or modern")
 	flag.StringVar(&c.root, "root", "/work", "directory read_file may read")
+	addr := flag.String("http", "", "serve Streamable HTTP on this loopback port instead of stdio, e.g. 8931 (0 picks one)")
 	flag.Parse()
 	if c.era != "both" && c.era != "legacy" && c.era != "modern" {
 		fmt.Fprintln(os.Stderr, "-era must be both, legacy or modern")
 		os.Exit(2)
+	}
+	if *addr != "" {
+		fmt.Fprintln(os.Stderr, serveHTTP(c, *addr))
+		os.Exit(1)
 	}
 	if err := serve(c, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)

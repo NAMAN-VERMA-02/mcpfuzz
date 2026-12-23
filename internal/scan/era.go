@@ -158,6 +158,7 @@ func (s *session) conformance(info *serverInfo) bool {
 		}
 	}
 	s.wantError(Check{ID: "unknown-method"}, "an unknown method", "mcpfuzz/no-such-method", s.withMeta(nil), -32601)
+	s.httpChecks()
 	if !info.tools {
 		s.add(Check{ID: "tools.list", Status: Inconclusive, Detail: "the server does not advertise the tools capability, so no tool check can run"})
 		return false
@@ -243,19 +244,36 @@ func (s *session) unsupportedVersion() {
 // wantError sends a request that must be refused with code. It records a check
 // and returns the response when the code matched.
 func (s *session) wantError(c Check, what, method string, params map[string]any, code int) *rpc.Message {
+	return s.wantErrorWith(c, what, method, params, code, nil)
+}
+
+// wantErrorWith is wantError with some HTTP headers replaced.
+func (s *session) wantErrorWith(c Check, what, method string, params map[string]any, code int, headers map[string]string) *rpc.Message {
 	if err := s.ensure(); err != nil {
 		s.add(Check{ID: c.ID, Status: Inconclusive, Detail: what + ": could not restart the server: " + err.Error()})
 		return nil
 	}
-	m, err := s.raw(method, params)
+	m, err := s.rawWith(method, params, headers)
 	if !s.transport(c, what, m, err) {
 		return nil
+	}
+	// Over HTTP a missing _meta field also contradicts the version header, so a server
+	// may report either problem.
+	if s.t.URL != "" && code == -32602 && m.Error != nil && m.Error.Code == -32020 {
+		code = -32020
+	}
+	status := 0
+	if s.t.URL != "" && s.era == "modern" {
+		status = httpStatus[code]
 	}
 	switch {
 	case m.Error == nil:
 		s.judge(c, []string{fmt.Sprintf("%s: accepted, want error %d", what, code)}, "", string(m.Raw))
 	case m.Error.Code != code:
 		s.judge(c, []string{fmt.Sprintf("%s: error %d, want %d", what, m.Error.Code, code)}, "", string(m.Raw))
+	case status != 0 && m.HTTPStatus != status:
+		s.judge(c, []string{fmt.Sprintf("%s: error %d came with HTTP %d, want %d", what, code, m.HTTPStatus, status)}, "", string(m.Raw))
+		return m
 	default:
 		s.judge(c, nil, fmt.Sprintf("%s: rejected with %d", what, code), "")
 		return m

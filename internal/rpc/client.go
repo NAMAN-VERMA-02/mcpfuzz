@@ -46,6 +46,8 @@ type Message struct {
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *Error          `json:"error,omitempty"`
 	Raw     []byte          `json:"-"`
+
+	HTTPStatus int `json:"-"` // 0 over stdio
 }
 
 // Client is one running server process.

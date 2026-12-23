@@ -1,4 +1,4 @@
-// Command mcpfuzz scans an MCP server over stdio for spec-conformance bugs and security problems.
+// Command mcpfuzz scans an MCP server for spec-conformance bugs and security problems.
 package main
 
 import (
@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -17,13 +19,16 @@ import (
 	"github.com/NAMAN-VERMA-02/mcpfuzz/internal/scan"
 )
 
-const usage = `mcpfuzz scans an MCP server over stdio for spec-conformance bugs and security problems.
+const usage = `mcpfuzz scans an MCP server for spec-conformance bugs and security problems.
 
 Usage:
-  mcpfuzz scan [flags] -- <server command...>
+  mcpfuzz scan [flags] -- <server command...>      a server that speaks stdio
+  mcpfuzz scan --url http://localhost:3000/mcp      a running Streamable HTTP server
 
 The server is untrusted code. Give --image to run it isolated in Docker, or
 --run-on-host to run it directly on this machine with your user's rights.
+With --url you start the server yourself. Only passive checks run, and an address
+that is not on this machine needs --i-own-this-target.
 
 Passive (the default) detects the protocol era, checks conformance, lists every
 tool and analyses schemas and descriptions. It calls no tools.
@@ -57,6 +62,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	owner := fs.Bool("i-own-this-target", false, "confirm you own or are authorised to test this server")
 	image := fs.String("image", "", "run the server command inside this local Docker image, isolated")
 	onHost := fs.Bool("run-on-host", false, "run the server directly on this machine, unisolated (only for code you trust)")
+	endpoint := fs.String("url", "", "scan a running Streamable HTTP server at this address instead of starting a command")
 	jsonOut := fs.String("json", "", "write the JSON report to this file")
 	timeout := fs.Duration("timeout", 10*time.Second, "deadline for each call")
 	if err := fs.Parse(args); err != nil {
@@ -70,8 +76,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "mcpfuzz:", msg)
 		return 3
 	}
-	if len(argv) == 0 {
-		return fail("no server command; put it after --")
+	if *endpoint != "" {
+		if err := checkURL(*endpoint, *owner); err != nil {
+			return fail(err.Error())
+		}
+		if len(argv) > 0 || *image != "" || *onHost {
+			return fail("--url scans a server that is already running; drop the command, --image and --run-on-host")
+		}
+		if *active {
+			return fail("--active needs --image: attack payloads are never sent to a server mcpfuzz did not isolate itself")
+		}
+	} else if len(argv) == 0 {
+		return fail("no server command; put it after --, or use --url")
 	}
 	var tools []string
 	for _, t := range strings.Split(*allow, ",") {
@@ -91,7 +107,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	} else if len(tools) > 0 || *root != "" {
 		return fail("--allow-tools and --allowed-root only apply with --active")
 	}
-	if (*image == "") != *onHost {
+	if *endpoint == "" && (*image == "") != *onHost {
 		return fail("choose where the server runs: --image <docker image> (isolated), or --run-on-host if you trust its code")
 	}
 	if *timeout <= 0 {
@@ -99,6 +115,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	target := scan.Target{Display: argv, Command: func() ([]string, func()) { return argv, nil }}
+	if *endpoint != "" {
+		target = scan.Target{Display: []string{*endpoint}, URL: *endpoint}
+	}
 	if *image != "" {
 		r := *root
 		if r == "" {
@@ -129,6 +148,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return rep.ExitCode
 }
 
+// checkURL accepts an http(s) address on this machine, or any other one the user vouches for.
+func checkURL(raw string, owner bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("--url must be an http or https address, got %q", raw)
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) && !owner {
+		return fmt.Errorf("%s is not on this machine: add --i-own-this-target if you own it or are authorised to test it", u.Hostname())
+	}
+	return nil
+}
+
 // onInterrupt kills every server process and removes temporary files on Ctrl-C.
 func onInterrupt(cleanup func()) {
 	ch := make(chan os.Signal, 1)
@@ -150,6 +182,9 @@ func summary(w io.Writer, r *scan.Report) {
 	iso := "not isolated"
 	if r.Isolated {
 		iso = "isolated in Docker"
+	}
+	if r.Transport == "http" {
+		iso = "Streamable HTTP"
 	}
 	fmt.Fprintf(w, "era: %s · %s scan · %s · %d tools\n\n", era, r.Mode, iso, len(r.Tools))
 	passed := 0
