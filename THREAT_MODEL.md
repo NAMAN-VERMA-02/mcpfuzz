@@ -13,6 +13,7 @@ attacker. A server must not be able to:
 | Exhaust the scanner | 4 MiB per message, 8 KiB of stderr kept, a deadline on every call and every write |
 | Forge output or plant escape codes in a terminal | Control and invisible format characters in server text are shown as `\u{...}` escapes |
 | Make the scanner do things for it | Server-to-client requests are refused with -32601 |
+| Send an HTTP scan somewhere else | Redirects are not followed and proxy settings are ignored, so requests go only to the address given with `--url` |
 | Outlive the scan | The process group (Unix) or tree (`taskkill /T`, Windows) is killed, and containers are removed with `docker rm -f`, after the scan, after a hang and on Ctrl-C |
 
 ## Limits
