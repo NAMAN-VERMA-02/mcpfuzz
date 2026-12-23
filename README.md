@@ -1,5 +1,6 @@
 # mcpfuzz
 
+<p align="center"><img src="docs/hero.svg" width="760" alt="mcpfuzz: the vulnerable build gets FINDINGS (exit 1), including a tool that asks the model to read ~/.ssh/id_rsa; the fixed twin gets PASS (exit 0, 8 checks)"></p>
 Does your MCP server follow the spec, and can its tools be turned against the
 machine they run on?
 
