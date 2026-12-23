@@ -197,9 +197,11 @@ header checks, and 1 `SUSPICIOUS` annotation. The other four were scanned over s
 
 No server bug was confirmed. Active scans (path traversal, shell injection) were
 **not** run on any of them, because they need Docker. The demo servers in
-`testservers/` remain the only place active mode has been exercised. The run also
-exposed two things to fix in mcpfuzz itself: it reuses one process for probes that
-change connection state, and it assumes a modern server is modern-only.
+`testservers/` remain the only place active mode has been exercised.
+
+## Contributing
+
+New here? Start with a [good first issue](https://github.com/NAMAN-VERMA-02/mcpfuzz/labels/good%20first%20issue). [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
 
 ## Status
 
