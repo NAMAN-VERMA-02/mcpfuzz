@@ -43,6 +43,7 @@ func fake(mode string) {
 	if jsonLog {
 		fmt.Println(`{"level":"info","msg":"server starting"}`)
 		fmt.Println(`{"level":"info","method":"startup","msg":"server starting"}`)
+		fmt.Println(`{"level":"error","error":"cache not found","msg":"server starting"}`)
 	}
 	if mode == "junk" {
 		fmt.Println("starting up...")

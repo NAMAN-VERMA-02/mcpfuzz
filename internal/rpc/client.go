@@ -117,8 +117,8 @@ func CloseAll() {
 }
 
 // looksLikeJSONRPC reports whether a decoded JSON object can be a JSON-RPC
-// message: it is version 2.0, or it carries a result or an error. A logger
-// line with only unrelated fields is junk, not a response.
+// message: it is version 2.0, or it carries a result or an error object. A
+// logger line is junk, also with an "error" that is only a text.
 func looksLikeJSONRPC(obj map[string]json.RawMessage) bool {
 	if v, ok := obj["jsonrpc"]; ok {
 		var s string
@@ -127,8 +127,7 @@ func looksLikeJSONRPC(obj map[string]json.RawMessage) bool {
 		}
 	}
 	_, hasResult := obj["result"]
-	_, hasError := obj["error"]
-	return hasResult || hasError
+	return hasResult || bytes.HasPrefix(obj["error"], []byte("{"))
 }
 
 // noteJunk counts one stdout line that is not a JSON-RPC message.
