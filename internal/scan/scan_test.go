@@ -323,3 +323,36 @@ func TestTraversalPayloadsReachCanary(t *testing.T) {
 		t.Fatalf("no absolute payload in %v", p)
 	}
 }
+
+func TestTypeOfAnyOfOneOfAndUnknown(t *testing.T) {
+	anyOfStr := map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}}}
+	if got := typeOf(anyOfStr); got != "string" {
+		t.Fatalf("anyOf string|null: got %q, want string", got)
+	}
+	oneOfStr := map[string]any{"oneOf": []any{map[string]any{"type": "null"}, map[string]any{"type": "string"}}}
+	if got := typeOf(oneOfStr); got != "string" {
+		t.Fatalf("oneOf null|string: got %q, want string", got)
+	}
+	if got := typeOf(map[string]any{}); got != "" {
+		t.Fatalf("untyped schema: got %q, want empty", got)
+	}
+
+	s := &session{
+		t: Target{Sandbox: &Sandbox{AllowedRoot: "/work", Canary: "/mcpfuzz-canary/canary.txt"}},
+	}
+	untypedTool := tool{
+		Name:        "mystery",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"payload":{}}}`),
+	}
+	s.probeTool(untypedTool, s.t.Sandbox, "nonce1")
+	found := false
+	for _, c := range s.checks {
+		if c.Status == Inconclusive && c.Param == "payload" && strings.Contains(c.Detail, "payload") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected INCONCLUSIVE check naming untyped parameter 'payload', got %+v", s.checks)
+	}
+}

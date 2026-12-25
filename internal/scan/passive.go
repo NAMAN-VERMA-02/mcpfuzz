@@ -259,16 +259,43 @@ func params(schema json.RawMessage) (map[string]map[string]any, []string) {
 	return s.Properties, s.Required
 }
 
-// typeOf returns a property's JSON type, the first non-null one if it lists several.
+// typeOf returns a property's JSON type, the first non-null one if it lists several,
+// including inside anyOf/oneOf schemas (preferring "string" when present so optional
+// strings like Pydantic's anyOf:[string, null] are probed).
 func typeOf(p map[string]any) string {
 	switch t := p["type"].(type) {
 	case string:
-		return t
+		if t != "null" {
+			return t
+		}
 	case []any:
 		for _, e := range t {
 			if s, ok := e.(string); ok && s != "null" {
 				return s
 			}
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		branches, ok := p[key].([]any)
+		if !ok {
+			continue
+		}
+		first := ""
+		for _, b := range branches {
+			m, ok := b.(map[string]any)
+			if !ok {
+				continue
+			}
+			bt := typeOf(m)
+			if bt == "string" {
+				return "string"
+			}
+			if bt != "" && bt != "null" && first == "" {
+				first = bt
+			}
+		}
+		if first != "" {
+			return first
 		}
 	}
 	return ""

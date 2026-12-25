@@ -59,8 +59,11 @@ func (s *session) probeTool(t tool, sb *Sandbox, nonce string) {
 	}
 	var strParams []string
 	for _, name := range sortedKeys(props) {
-		if typeOf(props[name]) == "string" {
+		switch typeOf(props[name]) {
+		case "string":
 			strParams = append(strParams, name)
+		case "":
+			s.add(Check{ID: "active.param-type", Status: Inconclusive, Tool: t.Name, Param: name, Detail: fmt.Sprintf("parameter %q has no recognized JSON Schema type, so it was not probed", name)})
 		}
 	}
 	if len(strParams) == 0 {
