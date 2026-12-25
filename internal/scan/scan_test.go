@@ -38,9 +38,16 @@ func TestMain(m *testing.M) {
 
 // fake is a scripted misbehaving server, run as a child of the test binary.
 func fake(mode string) {
+	jsonLog := mode == "jsonlog"
+	noToolsJSONRPC := mode == "nojsonrpc"
+	if jsonLog {
+		fmt.Println(`{"level":"info","msg":"server starting"}`)
+		fmt.Println(`{"level":"info","method":"startup","msg":"server starting"}`)
+	}
 	if mode == "junk" {
 		fmt.Println("starting up...")
 	}
+	sticky := mode == "sticky" || jsonLog || noToolsJSONRPC
 	sc := bufio.NewScanner(os.Stdin)
 	legacy := false // "sticky": set by the first request without _meta, as the 2.x TypeScript SDK does
 	for sc.Scan() {
@@ -59,7 +66,7 @@ func fake(mode string) {
 			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}`+"\n", r.ID)
 			continue
 		}
-		if mode == "sticky" {
+		if sticky {
 			legacy = legacy || r.Params.Meta == nil
 			switch {
 			case r.Method == "initialize":
@@ -67,7 +74,11 @@ func fake(mode string) {
 			case !legacy && r.Params.Meta["io.modelcontextprotocol/protocolVersion"] == "1900-01-01":
 				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32022,"message":"v","data":{"supported":["2026-07-28"]}}}`+"\n", r.ID)
 			case r.Method == "tools/list":
-				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[]}}`+"\n", r.ID)
+				line := `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[]}}`
+				if noToolsJSONRPC {
+					line = `{"id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[]}}`
+				}
+				fmt.Printf(line+"\n", r.ID)
 			default:
 				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no"}}`+"\n", r.ID)
 			}
@@ -235,6 +246,30 @@ func TestNonJSONStdoutIsAFinding(t *testing.T) {
 	rep := run(t, fakeServer(t, "junk"), Options{Timeout: 300 * time.Millisecond})
 	if !has(rep, "stdio.output", Finding) {
 		t.Fatalf("junk on stdout not reported\n%s", dump(rep))
+	}
+}
+
+func TestJSONLogLinesAreJunkAndScanContinues(t *testing.T) {
+	rep := run(t, fakeServer(t, "jsonlog"), Options{Timeout: 300 * time.Millisecond})
+	if !has(rep, "stdio.output", Finding) {
+		t.Fatalf("JSON log lines not reported as stdout junk\n%s", dump(rep))
+	}
+	if strings.Contains(dump(rep), "response id does not match") {
+		t.Fatalf("a JSON log line aborted the scan with an id mismatch\n%s", dump(rep))
+	}
+	if !has(rep, "tools.list", Pass) {
+		t.Fatalf("scan stopped instead of continuing after the log lines\n%s", dump(rep))
+	}
+}
+
+func TestMalformedResponseWithoutJSONRPCIsReported(t *testing.T) {
+	rep := run(t, fakeServer(t, "nojsonrpc"), Options{Timeout: 300 * time.Millisecond})
+	if !has(rep, "tools.list", Finding) {
+		t.Fatalf("a result without jsonrpc was not reported as malformed\n%s", dump(rep))
+	}
+	if !strings.Contains(dump(rep), "response needs") ||
+		!strings.Contains(dump(rep), "exactly one of result or error") {
+		t.Fatalf("malformed response detail missing\n%s", dump(rep))
 	}
 }
 
