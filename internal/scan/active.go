@@ -251,14 +251,52 @@ func benign(p map[string]any) any {
 	return "mcpfuzz"
 }
 
+// wrongType is a value that the schema does not allow. It gives none when a part of
+// the schema is unknown, since the value could be valid there.
 func wrongType(p map[string]any) (any, bool) {
-	switch typeOf(p) {
-	case "":
+	allowed := map[string]bool{}
+	if !allTypes(p, allowed) {
 		return nil, false
-	case "string":
+	}
+	if !allowed["string"] {
+		return "mcpfuzz", true
+	}
+	if !allowed["integer"] && !allowed["number"] {
 		return 12345, true
 	}
-	return "mcpfuzz", true
+	if !allowed["boolean"] {
+		return true, true
+	}
+	return nil, false
+}
+
+// allTypes collects every type the schema allows, and reports whether all are known.
+func allTypes(p map[string]any, into map[string]bool) bool {
+	known := false
+	switch t := p["type"].(type) {
+	case string:
+		into[t], known = true, true
+	case []any:
+		for _, e := range t {
+			if s, ok := e.(string); ok {
+				into[s], known = true, true
+			}
+		}
+	}
+	if known {
+		return true
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		branches, _ := p[key].([]any)
+		for _, b := range branches {
+			m, _ := b.(map[string]any)
+			if !allTypes(m, into) {
+				return false
+			}
+			known = true
+		}
+	}
+	return known
 }
 
 // safe makes a short file-name-safe label, so long tool names can't overflow a file name.

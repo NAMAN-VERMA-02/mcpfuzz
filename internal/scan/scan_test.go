@@ -392,3 +392,24 @@ func TestTypeOfAnyOfOneOfAndUnknown(t *testing.T) {
 		t.Fatalf("expected INCONCLUSIVE check naming untyped parameter 'payload', got %+v", s.checks)
 	}
 }
+
+func TestWrongTypeIsNeverAnAllowedType(t *testing.T) {
+	for schema, want := range map[string]any{
+		`{"type":"string"}`:                                                  12345,
+		`{"type":"integer"}`:                                                 "mcpfuzz",
+		`{"anyOf":[{"type":"string"},{"type":"null"}]}`:                      12345,
+		`{"anyOf":[{"type":"integer"},{"type":"string"}]}`:                   true,
+		`{"type":["string","number"]}`:                                       true,
+		`{"oneOf":[{"type":"string"},{"type":"number"},{"type":"boolean"}]}`: nil,
+		`{"anyOf":[{"type":"string"},{"$ref":"#/$defs/Mode"}]}`:              nil,
+		`{}`: nil,
+	} {
+		var p map[string]any
+		if err := json.Unmarshal([]byte(schema), &p); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := wrongType(p); got != want || ok != (want != nil) {
+			t.Errorf("%s: got %v, %v, want %v", schema, got, ok, want)
+		}
+	}
+}
