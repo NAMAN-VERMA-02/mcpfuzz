@@ -1,9 +1,16 @@
 # mcpfuzz
 
-<p align="center"><img src="docs/hero.svg" width="760" alt="mcpfuzz: the vulnerable build gets FINDINGS (exit 1), including a tool that asks the model to read ~/.ssh/id_rsa; the fixed twin gets PASS (exit 0, 8 checks)"></p>
+**Test your MCP server before a stranger does. A security hole counts only with proof.**
 
-Does your MCP server follow the spec, and can its tools be turned against the
-machine they run on?
+<p align="center"><img src="docs/demo.gif" width="860" alt="Terminal demo. A server with planted bugs gets FINDINGS, exit code 1: it accepts an unknown method, and one tool asks the model to read a private SSH key and hide it from the user. The fixed server gets PASS, exit code 0."></p>
+
+<p align="center"><sub>Real output, shortened, on the two test servers in this repository.</sub></p>
+
+| | |
+|---|---|
+| **The problem** | Your server's tools run with your rights, and an AI agent decides when. One unchecked path or shell command is enough to leak a file. |
+| **What you do** | Give mcpfuzz the command that starts your server, or its URL. Or add one step to your GitHub workflow. |
+| **What you get** | `PASS` or `FINDINGS`, the evidence for each finding, and an exit code for CI. |
 
 mcpfuzz talks to an MCP server over stdio or Streamable HTTP, works out which protocol
 era it speaks, and checks it. It trusts nothing the server says about itself. A path traversal
@@ -198,6 +205,18 @@ header checks, and 1 `SUSPICIOUS` annotation. The other four were scanned over s
 No server bug was confirmed. Active scans (path traversal, shell injection) were
 **not** run on any of them, because they need Docker. The demo servers in
 `testservers/` remain the only place active mode has been exercised.
+
+## Feedback
+
+Tried it on your own project? Which server did you scan, and was every finding real? Do not post a security hole in someone else's server here.
+
+- What worked, and what failed?
+- What was confusing?
+- What would make you keep using it?
+
+[Answer in an issue](https://github.com/NAMAN-VERMA-02/mcpfuzz/issues/new?title=Feedback%3A%20&body=%2A%2AWhat%20did%20you%20run%20it%20on%3F%2A%2A%0A%0A%2A%2AWhat%20worked%3F%2A%2A%0A%0A%2A%2AWhat%20failed%20or%20was%20confusing%3F%2A%2A%0A%0A%2A%2AWhat%20would%20make%20you%20keep%20using%20it%3F%2A%2A%0A). Two lines are enough, and "I gave up at step 2" is a useful answer.
+
+If mcpfuzz found a real problem in your server, a star helps other people find it.
 
 ## Contributing
 
