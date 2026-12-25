@@ -116,6 +116,30 @@ func CloseAll() {
 	}
 }
 
+// looksLikeJSONRPC reports whether a decoded JSON object can be a JSON-RPC
+// message: it is version 2.0, or it carries a result or an error object. A
+// logger line is junk, also with an "error" that is only a text.
+func looksLikeJSONRPC(obj map[string]json.RawMessage) bool {
+	if v, ok := obj["jsonrpc"]; ok {
+		var s string
+		if json.Unmarshal(v, &s) == nil && s == "2.0" {
+			return true
+		}
+	}
+	_, hasResult := obj["result"]
+	return hasResult || bytes.HasPrefix(obj["error"], []byte("{"))
+}
+
+// noteJunk counts one stdout line that is not a JSON-RPC message.
+func (c *Client) noteJunk(line []byte) {
+	c.mu.Lock()
+	if c.junk == 0 {
+		c.junkFirst = string(line)
+	}
+	c.junk++
+	c.mu.Unlock()
+}
+
 func (c *Client) read(r io.Reader) {
 	defer close(c.done)
 	br := bufio.NewReaderSize(r, 64<<10)
@@ -131,14 +155,14 @@ func (c *Client) read(r io.Reader) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(line, &obj); err != nil || !looksLikeJSONRPC(obj) {
+			c.noteJunk(line)
+			continue
+		}
 		m := &Message{Raw: line}
-		if json.Unmarshal(line, m) != nil {
-			c.mu.Lock()
-			if c.junk == 0 {
-				c.junkFirst = string(line)
-			}
-			c.junk++
-			c.mu.Unlock()
+		if err := json.Unmarshal(line, m); err != nil {
+			c.noteJunk(line)
 			continue
 		}
 		select {
