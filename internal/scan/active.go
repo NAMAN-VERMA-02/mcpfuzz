@@ -1,7 +1,9 @@
 package scan
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -102,7 +104,7 @@ func (s *session) traversal(name, p string, base map[string]any, sb *Sandbox) {
 			missed++
 			continue
 		}
-		if strings.Contains(string(m.Raw), sb.CanaryValue) {
+		if canaryInResponse(m, sb.CanaryValue) {
 			c.Status, c.Evidence = Finding, "payload "+payload
 			c.Detail = "the contents of a canary file outside --allowed-root appeared in the tool's output"
 			s.add(c)
