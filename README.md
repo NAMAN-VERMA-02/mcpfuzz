@@ -132,7 +132,7 @@ have no `enum` or `pattern` are listed as hints for `--allow-tools`.
 
 | Check | Payloads | Confirmed when |
 |---|---|---|
-| `active.path-traversal` | relative, URL-encoded, absolute and deep `../` paths to the canary | the canary's random contents appear anywhere in the response |
+| `active.path-traversal` | relative, URL-encoded, absolute and deep `../` paths to the canary | the canary's random contents appear anywhere in the response, including base64-encoded in a resource `blob` or image/audio `data` |
 | `active.shell-injection` | `;`, `\|`, `&&`, `$( )`, backticks and a newline, each running `touch <marker>` | the marker file exists afterwards |
 | `active.oversized` | a 512 KiB string in each string parameter | (a crash or hang is a finding) |
 | `active.wrong-type` | the wrong JSON type for each typed parameter | (a crash or hang is a finding) |
