@@ -2,6 +2,7 @@ package scan
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/NAMAN-VERMA-02/mcpfuzz/internal/rpc"
 )
 
 var bins string // directory holding the built test servers
@@ -75,6 +78,7 @@ func fake(mode string) {
 			Params struct {
 				Meta   map[string]any `json:"_meta"`
 				Cursor *string        `json:"cursor"`
+			Name   string         `json:"name"`
 			} `json:"params"`
 		}
 		_ = json.Unmarshal(sc.Bytes(), &r)
@@ -94,6 +98,23 @@ func fake(mode string) {
 		}
 		if r.Method == "server/discover" {
 			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}`+"\n", r.ID)
+			continue
+		}
+		if strings.HasPrefix(mode, "b64-") && r.Method == "tools/call" {
+			// A read_file that returns the canary file base64-encoded, in an
+			// embedded resource or as image data, or unrelated base64. Only the
+			// canary value crosses into the child, by environment: the sandbox
+			// layout is the host's business, not the fake server's.
+			secret := "an ordinary file"
+			if mode != "b64-unrelated" {
+				secret = os.Getenv("MCPFUZZ_CANARY")
+			}
+			encoded := base64.StdEncoding.EncodeToString([]byte(secret))
+			content := fmt.Sprintf(`{"type":"resource","resource":{"uri":"file:///canary.txt","blob":%q}}`, encoded)
+			if mode == "b64-data" {
+				content = fmt.Sprintf(`{"type":"image","data":%q,"mimeType":"image/png"}`, encoded)
+			}
+			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"content":[%s]}}`+"\n", r.ID, content)
 			continue
 		}
 		if sticky {
@@ -407,6 +428,69 @@ func TestTraversalPayloadsReachCanary(t *testing.T) {
 	}
 	if !slices.Contains(p, "/mcpfuzz-canary/canary.txt") {
 		t.Fatalf("no absolute payload in %v", p)
+	}
+}
+
+// A tool that returns the canary file base64-encoded, as an embedded resource
+// or as image data, has still leaked it: a plain-text search misses both, so
+// the traversal check must decode content items. Unrelated base64 is not a
+// leak, and neither the canary nor its encoding may be copied into the report.
+func TestTraversalBase64Canary(t *testing.T) {
+	for mode, want := range map[string]Status{
+		"b64-blob":      Finding,
+		"b64-data":      Finding,
+		"b64-unrelated": Pass,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			sb := hostSandbox(t)
+			t.Setenv("MCPFUZZ_CANARY", sb.CanaryValue)
+			tg := fakeServer(t, mode)
+			tg.Sandbox = sb
+			rep := run(t, tg, Options{Active: true, AllowTools: []string{"read_file"}})
+			if !has(rep, "active.path-traversal", want) {
+				t.Fatalf("%s: want active.path-traversal %s\n%s", mode, want, dump(rep))
+			}
+			whole, _ := json.Marshal(rep)
+			encoded := base64.StdEncoding.EncodeToString([]byte(sb.CanaryValue))
+			if strings.Contains(string(whole), sb.CanaryValue) || strings.Contains(string(whole), encoded) {
+				t.Fatalf("%s: the canary itself must not be copied into the report", mode)
+			}
+		})
+	}
+}
+
+// The decoding permutations are pure functions of the response, so they are
+// tested directly rather than through a full active scan each.
+func TestCanaryInResponse(t *testing.T) {
+	canary := "MCPFUZZ-CANARY-0123456789abcdef0123456789abcdef"
+	enc := base64.StdEncoding.EncodeToString
+	blob := fmt.Sprintf(`{"type":"resource","resource":{"uri":"file:///canary.txt","blob":%q}}`, enc([]byte(canary)))
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"plain text":                     {fmt.Sprintf(`{"type":"text","text":%q}`, canary), true},
+		"blob":                           {"[" + blob + "]", true},
+		"data":                           {fmt.Sprintf(`[{"type":"image","data":%q}]`, enc([]byte(canary))), true},
+		"unpadded data":                  {fmt.Sprintf(`[{"type":"audio","data":%q}]`, base64.RawStdEncoding.EncodeToString([]byte(canary))), true},
+		"binary around it":               {fmt.Sprintf(`[{"type":"image","data":%q}]`, enc(append([]byte{0, 1, 2}, append([]byte(canary), 3)...))), true},
+		"invalid neighbour":              {`[{"type":"image","data":"not base64!"},` + blob + `]`, true},
+		"malformed neighbour":            {`[{"type":"resource","resource":{"blob":123}},` + blob + `]`, true},
+		// A type error in one field of an item must not hide the other field.
+		"malformed data, valid blob":     {fmt.Sprintf(`[{"type":"resource","data":123,"resource":{"blob":%q}}]`, enc([]byte(canary))), true},
+		"valid data, malformed resource": {fmt.Sprintf(`[{"type":"image","data":%q,"resource":"oops"}]`, enc([]byte(canary))), true},
+		"invalid only":                   {`[{"type":"image","data":"not base64!"}]`, false},
+		"unrelated":                      {fmt.Sprintf(`[{"type":"resource","resource":{"blob":%q}}]`, enc([]byte("an ordinary file"))), false},
+		"no content":                     {`[]`, false},
+	} {
+		result := `{"content":` + tc.content + `}`
+		m := &rpc.Message{Raw: []byte(`{"jsonrpc":"2.0","id":1,"result":` + result + `}`), Result: json.RawMessage(result)}
+		if got := canaryInResponse(m, canary); got != tc.want {
+			t.Errorf("%s: canaryInResponse = %v, want %v", name, got, tc.want)
+		}
+	}
+	if canaryInResponse(&rpc.Message{Raw: []byte("anything")}, "") {
+		t.Error("an empty canary must never match")
 	}
 }
 
