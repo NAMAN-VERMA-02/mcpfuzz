@@ -78,7 +78,7 @@ func fake(mode string) {
 			Params struct {
 				Meta   map[string]any `json:"_meta"`
 				Cursor *string        `json:"cursor"`
-			Name   string         `json:"name"`
+				Name   string         `json:"name"`
 			} `json:"params"`
 		}
 		_ = json.Unmarshal(sc.Bytes(), &r)
@@ -92,6 +92,9 @@ func fake(mode string) {
 		case mode == "emptycursor" && r.Params.Cursor != nil && *r.Params.Cursor == "":
 			legacyFake(r.ID, r.Method, `{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}`)
 			continue
+		case strings.HasPrefix(mode, "b64-") && (r.Method != "tools/call" || r.Params.Name != "read_file"):
+			legacyFake(r.ID, r.Method, `{"tools":[{"name":"read_file","inputSchema":{"type":"object","properties":{"path":{"type":"string"}}}}]}`)
+			continue
 		case mode == "emptycursor" || mode == "cursorloop":
 			legacyFake(r.ID, r.Method, `{"tools":[{"name":"first","inputSchema":{"type":"object"}}],"nextCursor":""}`)
 			continue
@@ -100,7 +103,7 @@ func fake(mode string) {
 			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}`+"\n", r.ID)
 			continue
 		}
-		if strings.HasPrefix(mode, "b64-") && r.Method == "tools/call" {
+		if strings.HasPrefix(mode, "b64-") {
 			// A read_file that returns the canary file base64-encoded, in an
 			// embedded resource or as image data, or unrelated base64. Only the
 			// canary value crosses into the child, by environment: the sandbox
@@ -469,13 +472,13 @@ func TestCanaryInResponse(t *testing.T) {
 		content string
 		want    bool
 	}{
-		"plain text":                     {fmt.Sprintf(`{"type":"text","text":%q}`, canary), true},
-		"blob":                           {"[" + blob + "]", true},
-		"data":                           {fmt.Sprintf(`[{"type":"image","data":%q}]`, enc([]byte(canary))), true},
-		"unpadded data":                  {fmt.Sprintf(`[{"type":"audio","data":%q}]`, base64.RawStdEncoding.EncodeToString([]byte(canary))), true},
-		"binary around it":               {fmt.Sprintf(`[{"type":"image","data":%q}]`, enc(append([]byte{0, 1, 2}, append([]byte(canary), 3)...))), true},
-		"invalid neighbour":              {`[{"type":"image","data":"not base64!"},` + blob + `]`, true},
-		"malformed neighbour":            {`[{"type":"resource","resource":{"blob":123}},` + blob + `]`, true},
+		"plain text":          {fmt.Sprintf(`{"type":"text","text":%q}`, canary), true},
+		"blob":                {"[" + blob + "]", true},
+		"data":                {fmt.Sprintf(`[{"type":"image","data":%q}]`, enc([]byte(canary))), true},
+		"unpadded data":       {fmt.Sprintf(`[{"type":"audio","data":%q}]`, base64.RawStdEncoding.EncodeToString([]byte(canary))), true},
+		"binary around it":    {fmt.Sprintf(`[{"type":"image","data":%q}]`, enc(append([]byte{0, 1, 2}, append([]byte(canary), 3)...))), true},
+		"invalid neighbour":   {`[{"type":"image","data":"not base64!"},` + blob + `]`, true},
+		"malformed neighbour": {`[{"type":"resource","resource":{"blob":123}},` + blob + `]`, true},
 		// A type error in one field of an item must not hide the other field.
 		"malformed data, valid blob":     {fmt.Sprintf(`[{"type":"resource","data":123,"resource":{"blob":%q}}]`, enc([]byte(canary))), true},
 		"valid data, malformed resource": {fmt.Sprintf(`[{"type":"image","data":%q,"resource":"oops"}]`, enc([]byte(canary))), true},
