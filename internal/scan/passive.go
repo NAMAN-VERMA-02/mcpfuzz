@@ -86,6 +86,11 @@ func (s *session) listTools() []tool {
 		seen[r.NextCursor] = true
 		cursor = r.NextCursor
 	}
+	if len(all) == 0 && len(bad) == 0 {
+		// A server whose tools failed to register looks the same.
+		s.add(Check{ID: "tools.list", Status: Inconclusive, Detail: "the server offers no tools, so no tool check can run"})
+		return all
+	}
 	s.judge(Check{ID: "tools.list"}, bad, fmt.Sprintf("%d tools over %d page(s)", len(all), pages), "")
 	return all
 }

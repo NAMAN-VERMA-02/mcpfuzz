@@ -36,6 +36,23 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// legacyFake is a well-behaved legacy server apart from its tools/list result.
+func legacyFake(id json.RawMessage, method, list string) {
+	result := ""
+	switch method {
+	case "initialize":
+		result = `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"s"}}`
+	case "ping":
+		result = `{}`
+	case "tools/list":
+		result = list
+	default:
+		fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no"}}`+"\n", id)
+		return
+	}
+	fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", id, result)
+}
+
 // fake is a scripted misbehaving server, run as a child of the test binary.
 func fake(mode string) {
 	jsonLog := mode == "jsonlog"
@@ -63,6 +80,10 @@ func fake(mode string) {
 		if mode == "silent" || mode == "junk" || len(r.ID) == 0 {
 			continue
 		}
+		if mode == "emptytools" {
+			legacyFake(r.ID, r.Method, `{"tools":[]}`)
+			continue
+		}
 		if r.Method == "server/discover" {
 			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}`+"\n", r.ID)
 			continue
@@ -75,9 +96,9 @@ func fake(mode string) {
 			case !legacy && r.Params.Meta["io.modelcontextprotocol/protocolVersion"] == "1900-01-01":
 				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32022,"message":"v","data":{"supported":["2026-07-28"]}}}`+"\n", r.ID)
 			case r.Method == "tools/list":
-				line := `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[]}}`
+				line := `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[{"name":"noop","inputSchema":{"type":"object"}}]}}`
 				if noToolsJSONRPC {
-					line = `{"id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[]}}`
+					line = `{"id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[{"name":"noop","inputSchema":{"type":"object"}}]}}`
 				}
 				fmt.Printf(line+"\n", r.ID)
 			default:
@@ -226,6 +247,13 @@ func TestNeitherEraIsInconclusive(t *testing.T) {
 	rep := run(t, fakeServer(t, "silent"), Options{Timeout: 300 * time.Millisecond})
 	if rep.Verdict != VerdictInconclusive || rep.ExitCode != 2 || !has(rep, "era", Inconclusive) {
 		t.Fatalf("silent server: got %s\n%s", rep.Verdict, dump(rep))
+	}
+}
+
+func TestEmptyToolListIsInconclusive(t *testing.T) {
+	rep := run(t, fakeServer(t, "emptytools"), Options{Timeout: time.Second})
+	if rep.Verdict != VerdictInconclusive || rep.ExitCode != 2 || !has(rep, "tools.list", Inconclusive) || has(rep, "tools.list", Pass) {
+		t.Fatalf("empty tool list: got %s\n%s", rep.Verdict, dump(rep))
 	}
 }
 
