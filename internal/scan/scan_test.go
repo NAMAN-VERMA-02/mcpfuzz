@@ -73,15 +73,23 @@ func fake(mode string) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params struct {
-				Meta map[string]any `json:"_meta"`
+				Meta   map[string]any `json:"_meta"`
+				Cursor *string        `json:"cursor"`
 			} `json:"params"`
 		}
 		_ = json.Unmarshal(sc.Bytes(), &r)
 		if mode == "silent" || mode == "junk" || len(r.ID) == 0 {
 			continue
 		}
-		if mode == "emptytools" {
+		switch {
+		case mode == "emptytools":
 			legacyFake(r.ID, r.Method, `{"tools":[]}`)
+			continue
+		case mode == "emptycursor" && r.Params.Cursor != nil && *r.Params.Cursor == "":
+			legacyFake(r.ID, r.Method, `{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}`)
+			continue
+		case mode == "emptycursor" || mode == "cursorloop":
+			legacyFake(r.ID, r.Method, `{"tools":[{"name":"first","inputSchema":{"type":"object"}}],"nextCursor":""}`)
 			continue
 		}
 		if r.Method == "server/discover" {
@@ -247,6 +255,20 @@ func TestNeitherEraIsInconclusive(t *testing.T) {
 	rep := run(t, fakeServer(t, "silent"), Options{Timeout: 300 * time.Millisecond})
 	if rep.Verdict != VerdictInconclusive || rep.ExitCode != 2 || !has(rep, "era", Inconclusive) {
 		t.Fatalf("silent server: got %s\n%s", rep.Verdict, dump(rep))
+	}
+}
+
+func TestEmptyCursorIsFollowed(t *testing.T) {
+	rep := run(t, fakeServer(t, "emptycursor"), Options{Timeout: time.Second})
+	if len(rep.Tools) != 2 || !has(rep, "tools.list", Pass) {
+		t.Fatalf("an empty nextCursor must lead to the next page: %d tools\n%s", len(rep.Tools), dump(rep))
+	}
+}
+
+func TestRepeatedEmptyCursorEndsPaging(t *testing.T) {
+	rep := run(t, fakeServer(t, "cursorloop"), Options{Timeout: time.Second})
+	if !has(rep, "tools.list", Finding) || !strings.Contains(dump(rep), "so paging never ends") || len(rep.Tools) != 2 {
+		t.Fatalf("an empty cursor returned forever must end paging with a finding: %d tools\n%s", len(rep.Tools), dump(rep))
 	}
 }
 

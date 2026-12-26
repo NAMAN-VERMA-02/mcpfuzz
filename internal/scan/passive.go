@@ -24,7 +24,7 @@ func (s *session) listTools() []tool {
 	var all []tool
 	seen := map[string]bool{}
 	var bad []string
-	cursor := ""
+	var cursor *string // nil until a page returns one; "" is a valid cursor
 	pages := 0
 	for {
 		if pages == maxPages {
@@ -33,8 +33,8 @@ func (s *session) listTools() []tool {
 		}
 		pages++
 		params := map[string]any{}
-		if cursor != "" {
-			params["cursor"] = cursor
+		if cursor != nil {
+			params["cursor"] = *cursor
 		}
 		what := fmt.Sprintf("tools/list page %d", pages)
 		m, err := s.call("tools/list", params)
@@ -47,7 +47,7 @@ func (s *session) listTools() []tool {
 		}
 		var r struct {
 			Tools      []json.RawMessage `json:"tools"`
-			NextCursor string            `json:"nextCursor"`
+			NextCursor *string           `json:"nextCursor"`
 			ResultType *string           `json:"resultType"`
 			TTL        *int64            `json:"ttlMs"`
 			CacheScope *string           `json:"cacheScope"`
@@ -76,14 +76,14 @@ func (s *session) listTools() []tool {
 			t.raw = raw
 			all = append(all, t)
 		}
-		if r.NextCursor == "" {
+		if r.NextCursor == nil {
 			break
 		}
-		if seen[r.NextCursor] {
-			bad = append(bad, fmt.Sprintf("%s: cursor %q was already returned, so paging never ends", what, r.NextCursor))
+		if seen[*r.NextCursor] {
+			bad = append(bad, fmt.Sprintf("%s: cursor %q was already returned, so paging never ends", what, *r.NextCursor))
 			break
 		}
-		seen[r.NextCursor] = true
+		seen[*r.NextCursor] = true
 		cursor = r.NextCursor
 	}
 	if len(all) == 0 && len(bad) == 0 {
