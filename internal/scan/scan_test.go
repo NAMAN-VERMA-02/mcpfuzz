@@ -36,9 +36,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// cursorFake is a well-behaved legacy server whose first tools/list page has an
-// empty nextCursor. With loop, every page does.
-func cursorFake(id json.RawMessage, method string, cursor *string, loop bool) {
+// legacyFake is a well-behaved legacy server apart from its tools/list result.
+func legacyFake(id json.RawMessage, method, list string) {
 	result := ""
 	switch method {
 	case "initialize":
@@ -46,10 +45,7 @@ func cursorFake(id json.RawMessage, method string, cursor *string, loop bool) {
 	case "ping":
 		result = `{}`
 	case "tools/list":
-		result = `{"tools":[{"name":"first","inputSchema":{"type":"object"}}],"nextCursor":""}`
-		if cursor != nil && *cursor == "" && !loop {
-			result = `{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}`
-		}
+		result = list
 	default:
 		fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no"}}`+"\n", id)
 		return
@@ -85,8 +81,15 @@ func fake(mode string) {
 		if mode == "silent" || mode == "junk" || len(r.ID) == 0 {
 			continue
 		}
-		if mode == "emptycursor" || mode == "cursorloop" {
-			cursorFake(r.ID, r.Method, r.Params.Cursor, mode == "cursorloop")
+		switch {
+		case mode == "emptytools":
+			legacyFake(r.ID, r.Method, `{"tools":[]}`)
+			continue
+		case mode == "emptycursor" && r.Params.Cursor != nil && *r.Params.Cursor == "":
+			legacyFake(r.ID, r.Method, `{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}`)
+			continue
+		case mode == "emptycursor" || mode == "cursorloop":
+			legacyFake(r.ID, r.Method, `{"tools":[{"name":"first","inputSchema":{"type":"object"}}],"nextCursor":""}`)
 			continue
 		}
 		if r.Method == "server/discover" {
@@ -101,9 +104,9 @@ func fake(mode string) {
 			case !legacy && r.Params.Meta["io.modelcontextprotocol/protocolVersion"] == "1900-01-01":
 				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32022,"message":"v","data":{"supported":["2026-07-28"]}}}`+"\n", r.ID)
 			case r.Method == "tools/list":
-				line := `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[]}}`
+				line := `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[{"name":"noop","inputSchema":{"type":"object"}}]}}`
 				if noToolsJSONRPC {
-					line = `{"id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[]}}`
+					line = `{"id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[{"name":"noop","inputSchema":{"type":"object"}}]}}`
 				}
 				fmt.Printf(line+"\n", r.ID)
 			default:
@@ -266,6 +269,13 @@ func TestRepeatedEmptyCursorEndsPaging(t *testing.T) {
 	rep := run(t, fakeServer(t, "cursorloop"), Options{Timeout: time.Second})
 	if !has(rep, "tools.list", Finding) || !strings.Contains(dump(rep), "so paging never ends") || len(rep.Tools) != 2 {
 		t.Fatalf("an empty cursor returned forever must end paging with a finding: %d tools\n%s", len(rep.Tools), dump(rep))
+	}
+}
+
+func TestEmptyToolListIsInconclusive(t *testing.T) {
+	rep := run(t, fakeServer(t, "emptytools"), Options{Timeout: time.Second})
+	if rep.Verdict != VerdictInconclusive || rep.ExitCode != 2 || !has(rep, "tools.list", Inconclusive) || has(rep, "tools.list", Pass) {
+		t.Fatalf("empty tool list: got %s\n%s", rep.Verdict, dump(rep))
 	}
 }
 
