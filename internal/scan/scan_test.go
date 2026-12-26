@@ -36,6 +36,27 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// cursorFake is a well-behaved legacy server whose first tools/list page has an
+// empty nextCursor. With loop, every page does.
+func cursorFake(id json.RawMessage, method string, cursor *string, loop bool) {
+	result := ""
+	switch method {
+	case "initialize":
+		result = `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"s"}}`
+	case "ping":
+		result = `{}`
+	case "tools/list":
+		result = `{"tools":[{"name":"first","inputSchema":{"type":"object"}}],"nextCursor":""}`
+		if cursor != nil && *cursor == "" && !loop {
+			result = `{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}`
+		}
+	default:
+		fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no"}}`+"\n", id)
+		return
+	}
+	fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", id, result)
+}
+
 // fake is a scripted misbehaving server, run as a child of the test binary.
 func fake(mode string) {
 	jsonLog := mode == "jsonlog"
@@ -56,11 +77,16 @@ func fake(mode string) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params struct {
-				Meta map[string]any `json:"_meta"`
+				Meta   map[string]any `json:"_meta"`
+				Cursor *string        `json:"cursor"`
 			} `json:"params"`
 		}
 		_ = json.Unmarshal(sc.Bytes(), &r)
 		if mode == "silent" || mode == "junk" || len(r.ID) == 0 {
+			continue
+		}
+		if mode == "emptycursor" || mode == "cursorloop" {
+			cursorFake(r.ID, r.Method, r.Params.Cursor, mode == "cursorloop")
 			continue
 		}
 		if r.Method == "server/discover" {
@@ -226,6 +252,20 @@ func TestNeitherEraIsInconclusive(t *testing.T) {
 	rep := run(t, fakeServer(t, "silent"), Options{Timeout: 300 * time.Millisecond})
 	if rep.Verdict != VerdictInconclusive || rep.ExitCode != 2 || !has(rep, "era", Inconclusive) {
 		t.Fatalf("silent server: got %s\n%s", rep.Verdict, dump(rep))
+	}
+}
+
+func TestEmptyCursorIsFollowed(t *testing.T) {
+	rep := run(t, fakeServer(t, "emptycursor"), Options{Timeout: time.Second})
+	if len(rep.Tools) != 2 || !has(rep, "tools.list", Pass) {
+		t.Fatalf("an empty nextCursor must lead to the next page: %d tools\n%s", len(rep.Tools), dump(rep))
+	}
+}
+
+func TestRepeatedEmptyCursorEndsPaging(t *testing.T) {
+	rep := run(t, fakeServer(t, "cursorloop"), Options{Timeout: time.Second})
+	if !has(rep, "tools.list", Finding) || !strings.Contains(dump(rep), "so paging never ends") || len(rep.Tools) != 2 {
+		t.Fatalf("an empty cursor returned forever must end paging with a finding: %d tools\n%s", len(rep.Tools), dump(rep))
 	}
 }
 
