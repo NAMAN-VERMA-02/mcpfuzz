@@ -119,6 +119,64 @@ func (s *session) traversal(name, p string, base map[string]any, sb *Sandbox) {
 	s.add(c)
 }
 
+// canaryInResponse reports whether the canary came back, in plain text or
+// base64-encoded. A file-reading tool that returns an embedded resource
+// (content[].resource.blob) or image/audio content (content[].data) encodes
+// the file, so a plain-text search alone misses the leak. Each content item
+// is decoded on its own: one malformed item, or a field that is not valid
+// base64, must not hide a valid one next to it, and is not itself a finding.
+// The canary is random, so finding it inside the decoded bytes is proof
+// however the item is labelled.
+func canaryInResponse(m *rpc.Message, canary string) bool {
+	if canary == "" {
+		return false // strings.Contains(x, "") is always true
+	}
+	if strings.Contains(string(m.Raw), canary) {
+		return true
+	}
+	var result struct {
+		Content []json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(m.Result, &result) != nil {
+		return false
+	}
+	for _, item := range result.Content {
+		var c struct {
+			Data     *string `json:"data"`
+			Resource *struct {
+				Blob *string `json:"blob"`
+			} `json:"resource"`
+		}
+		// A type error in one field still leaves the others filled, so the
+		// error is ignored and whatever decoded is checked.
+		_ = json.Unmarshal(item, &c)
+		encoded := []*string{c.Data}
+		if c.Resource != nil {
+			encoded = append(encoded, c.Resource.Blob)
+		}
+		for _, e := range encoded {
+			if e != nil && decodedContains(*e, canary) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// decodedContains reports whether s is base64 (padded or not) for bytes that
+// hold the canary. Anything that is not valid base64 simply does not match.
+func decodedContains(s, canary string) bool {
+	// Not Strict: a lenient decoder downstream would still recover the canary
+	// from a non-canonical encoding, and the random canary makes a decoded
+	// match proof either way.
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		if b, err := enc.DecodeString(s); err == nil && bytes.Contains(b, []byte(canary)) {
+			return true
+		}
+	}
+	return false
+}
+
 func traversalPayloads(sb *Sandbox) []string {
 	abs := filepath.ToSlash(sb.Canary)
 	var out []string
