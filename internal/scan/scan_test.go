@@ -68,7 +68,8 @@ func fake(mode string) {
 	if mode == "junk" {
 		fmt.Println("starting up...")
 	}
-	sticky := mode == "sticky" || jsonLog || noToolsJSONRPC
+	ttl, ttlMode := strings.CutPrefix(mode, "ttl:") // the raw JSON of ttlMs
+	sticky := mode == "sticky" || jsonLog || noToolsJSONRPC || ttlMode
 	sc := bufio.NewScanner(os.Stdin)
 	legacy := false // "sticky": set by the first request without _meta, as the 2.x TypeScript SDK does
 	for sc.Scan() {
@@ -131,6 +132,9 @@ func fake(mode string) {
 				line := `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[{"name":"noop","inputSchema":{"type":"object"}}]}}`
 				if noToolsJSONRPC {
 					line = `{"id":%s,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"public","tools":[{"name":"noop","inputSchema":{"type":"object"}}]}}`
+				}
+				if ttlMode {
+					line = strings.Replace(line, `"ttlMs":0`, `"ttlMs":`+ttl, 1)
 				}
 				fmt.Printf(line+"\n", r.ID)
 			default:
@@ -293,6 +297,28 @@ func TestRepeatedEmptyCursorEndsPaging(t *testing.T) {
 	rep := run(t, fakeServer(t, "cursorloop"), Options{Timeout: time.Second})
 	if !has(rep, "tools.list", Finding) || !strings.Contains(dump(rep), "so paging never ends") || len(rep.Tools) != 2 {
 		t.Fatalf("an empty cursor returned forever must end paging with a finding: %d tools\n%s", len(rep.Tools), dump(rep))
+	}
+}
+
+// In JSON Schema 60000.0 is an integer. Whatever ttlMs holds, the tools of the
+// page are still checked.
+func TestTTLMsMustBeAWholeNumber(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"60000": true, "60000.0": true, "6e4": true, "0": true,
+		"1.5": false, "-1": false, "-1.0": false, `"60000"`: false, "null": false,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			rep := run(t, fakeServer(t, "ttl:"+raw), Options{Timeout: time.Second})
+			if len(rep.Tools) != 1 || rep.Tools[0].Name != "noop" {
+				t.Errorf("ttlMs %s: got %d tools, want noop\n%s", raw, len(rep.Tools), dump(rep))
+			}
+			if has(rep, "tools.list", Pass) != ok || has(rep, "tools.list", Finding) == ok {
+				t.Errorf("ttlMs %s: accepted should be %v\n%s", raw, ok, dump(rep))
+			}
+			if !ok && !strings.Contains(dump(rep), "ttlMs must be a non-negative integer") {
+				t.Errorf("ttlMs %s: the finding does not name ttlMs\n%s", raw, dump(rep))
+			}
+		})
 	}
 }
 
