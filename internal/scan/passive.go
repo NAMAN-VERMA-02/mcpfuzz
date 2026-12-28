@@ -3,6 +3,7 @@ package scan
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -49,7 +50,7 @@ func (s *session) listTools() []tool {
 			Tools      []json.RawMessage `json:"tools"`
 			NextCursor *string           `json:"nextCursor"`
 			ResultType *string           `json:"resultType"`
-			TTL        *int64            `json:"ttlMs"`
+			TTL        json.RawMessage   `json:"ttlMs"`
 			CacheScope *string           `json:"cacheScope"`
 		}
 		if json.Unmarshal(m.Result, &r) != nil || r.Tools == nil {
@@ -60,7 +61,7 @@ func (s *session) listTools() []tool {
 			if r.ResultType == nil || *r.ResultType != "complete" {
 				bad = append(bad, what+`: resultType must be "complete"`)
 			}
-			if r.TTL == nil || *r.TTL < 0 {
+			if !wholeNonNegative(r.TTL) {
 				bad = append(bad, what+": ttlMs must be a non-negative integer")
 			}
 			if r.CacheScope == nil || (*r.CacheScope != "public" && *r.CacheScope != "private") {
@@ -93,6 +94,13 @@ func (s *session) listTools() []tool {
 	}
 	s.judge(Check{ID: "tools.list"}, bad, fmt.Sprintf("%d tools over %d page(s)", len(all), pages), "")
 	return all
+}
+
+// wholeNonNegative reports whether raw is a JSON number with no fraction, 0 or
+// more. JSON Schema counts 60000.0 and 6e4 as integers, so both pass.
+func wholeNonNegative(raw json.RawMessage) bool {
+	var f *float64
+	return json.Unmarshal(raw, &f) == nil && f != nil && *f >= 0 && *f == math.Trunc(*f)
 }
 
 // analyze checks schemas and descriptions. Wording and annotations can only make
