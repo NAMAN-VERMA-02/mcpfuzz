@@ -327,8 +327,11 @@ func crashLine(stderr string) string {
 }
 
 // clean makes server-controlled text safe for a terminal and a report:
-// control and invisible format characters become visible escapes.
+// control and invisible format characters become visible escapes. A Windows
+// line ending counts as one line ending; a lone \r can overwrite text in a
+// terminal, so it stays escaped.
 func clean(s string, max int) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
