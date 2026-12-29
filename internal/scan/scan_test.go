@@ -424,6 +424,15 @@ func TestCleanEscapesControlCharacters(t *testing.T) {
 	if strings.ContainsAny(got, "\x1b\u202e") || !strings.Contains(got, `\u{001B}`) {
 		t.Fatalf("clean left control characters: %q", got)
 	}
+	for in, want := range map[string]string{
+		"one\r\ntwo\r\n": "one two ",
+		"one\ntwo":       "one two",
+		"safe\rfake":     `safe\u{000D}fake`,
+	} {
+		if got := clean(in, 100); got != want {
+			t.Errorf("clean(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 func TestDockerArgsIsolate(t *testing.T) {
