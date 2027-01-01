@@ -19,7 +19,7 @@ bash scripts/e2e.sh               # needs Docker: both test servers, both eras, 
 | Hostile server output | `TestCleanEscapesControlCharacters`, `internal/rpc/client_test.go` | escape codes and bidi characters are neutralised; oversized responses are refused; oversized requests are never sent; a server that stops reading stdin can't block the scanner |
 | Isolation settings | `TestDockerArgsIsolate`, `TestValidRoot` | the container gets no network, a read-only root, no capabilities and a read-only canary; `--allowed-root` can't overlap the canary |
 | Active mode needs consent | `cmd/mcpfuzz/main_test.go` | `--active` without `--allow-tools`, `--allowed-root` or `--i-own-this-target` exits 3 |
-| Wording heuristics | `TestInjectionWording` | known tool-poisoning phrasings are flagged; ordinary descriptions are not |
+| Wording heuristics | `TestInjectionWording`, `TestParameterNameInjection` | known tool-poisoning phrasings in text and parameter names are flagged; ordinary descriptions and parameter names are not |
 
 CI (`.github/workflows/ci.yml`): gofmt, `go vet`, `go test -race` on Linux, plain
 `go test` on Windows, govulncheck, and the Docker e2e job. Actions are pinned by SHA.
