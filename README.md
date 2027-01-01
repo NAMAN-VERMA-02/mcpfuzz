@@ -121,7 +121,7 @@ back to `initialize`. If neither answers, the scan is `INCONCLUSIVE`.
 | `http.origin` | both | a request with a foreign `Origin` gets 403 (HTTP). Without this check any website the user opens can reach a local server through DNS rebinding |
 | `http.header-mismatch` | modern | an `Mcp-Method` or `MCP-Protocol-Version` header that contradicts the body gets 400 and -32020 (HTTP) |
 | `http.missing-header` | modern | a request without `Mcp-Method` gets 400 and -32020 (HTTP) |
-| `prompt-injection` | both | (`SUSPICIOUS` only) wording that talks to the model, secret-file paths, or invisible characters in any tool string or server instructions |
+| `prompt-injection` | both | (`SUSPICIOUS` only) wording that talks to the model, secret-file paths, or invisible characters in any tool string, parameter name or server instructions |
 | `annotations` | both | (`SUSPICIOUS` only) a tool claims `readOnlyHint` while its name says it changes state |
 
 If the server doesn't advertise the tools capability, the tool checks are

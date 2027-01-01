@@ -179,7 +179,7 @@ func around(s string, i, j int) string {
 	return s[i:j]
 }
 
-// strs collects every string value in a decoded JSON value.
+// strs collects every object key and string value in a decoded JSON value.
 func strs(v any, out []string) []string {
 	switch x := v.(type) {
 	case string:
@@ -190,6 +190,7 @@ func strs(v any, out []string) []string {
 		}
 	case map[string]any:
 		for _, k := range sortedKeys(x) {
+			out = append(out, k)
 			out = strs(x[k], out)
 		}
 	}
