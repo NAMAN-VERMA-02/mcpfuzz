@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>{{.Headline}} · mcpfuzz</title>
+<style>
+:root { color-scheme: light dark;
+  --paper: #fbfaf7; --ink: #1d1c1a; --soft: #66625a; --line: #dcd8ce; --code: #f1eee6;
+  --bad: #b3261e; --ok: #1f6b3b; --look: #8a5a00; }
+@media (prefers-color-scheme: dark) { :root {
+  --paper: #17171a; --ink: #ecebe7; --soft: #a3a097; --line: #34343a; --code: #222226;
+  --bad: #ff8a80; --ok: #7fd19b; --look: #f0bf63; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 54rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+code, pre { font: .875em/1.5 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
+code { overflow-wrap: anywhere; }
+pre { margin: .25rem 0 0; padding: .75rem 1rem; background: var(--code); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+a { color: inherit; text-underline-offset: .2em; overflow-wrap: anywhere; }
+h1 { margin: 0 0 .5rem; font-size: clamp(1.75rem, 5vw, 2.75rem); line-height: 1.1; letter-spacing: -.02em; text-wrap: balance; }
+h2 { margin: 3.5rem 0 0; font-size: 1.25rem; }
+h3 { margin: 0; font-size: 1.0625rem; line-height: 1.35; }
+.bad { color: var(--bad); } .ok { color: var(--ok); } .look { color: var(--look); } .none { color: var(--soft); }
+.soft { color: var(--soft); }
+.command { margin: 0; color: var(--soft); }
+.answers { margin-top: 2.5rem; border-top: 1px solid var(--line); }
+.answers li { display: grid; grid-template-columns: 20rem 3.5rem 1fr; gap: 0 1rem; align-items: baseline; padding: .8rem 0; border-bottom: 1px solid var(--line); }
+.answers b { font-weight: 650; }
+article { padding: 1.5rem 0; border-bottom: 1px solid var(--line); }
+dl { display: grid; grid-template-columns: 4.5rem 1fr; gap: .5rem 1rem; margin: .9rem 0 0; }
+dt { color: var(--soft); } dd { margin: 0; min-width: 0; }
+ul { margin: 0; padding: 0; list-style: none; }
+details { margin-top: 1.25rem; } summary { cursor: pointer; }
+details li { padding: .4rem 0; }
+.tools { width: 100%; margin-top: 1rem; border-collapse: collapse; }
+.tools td { padding: .45rem 1rem .45rem 0; border-bottom: 1px solid var(--line); vertical-align: baseline; }
+footer { margin-top: 3.5rem; font-size: .875rem; }
+@media (max-width: 34rem) {
+  .answers li { grid-template-columns: 1fr auto; } .answers li span:last-child { grid-column: 1 / -1; }
+  dl { grid-template-columns: 1fr; gap: .1rem; } dd { margin-bottom: .6rem; } }
+@media print { details > * { display: block; } }
+</style>
+</head>
+<body>
+<main>
+<h1 class="{{if or (eq .ExitCode 1) (eq .ExitCode 3)}}bad{{else if eq .ExitCode 2}}look{{else}}ok{{end}}">{{.Headline}}</h1>
+<p class="command"><code>{{.Command}}</code></p>
+
+<ul class="answers">
+{{range .Areas}}<li><span>{{.Question}}</span> <b class="{{.State}}">{{.Word}}</b> <span class="soft">{{.Text}}</span></li>
+{{end}}</ul>
+
+{{define "group"}}<article>
+<h3>{{.Title}}</h3>
+<dl>
+{{with .Tools}}<dt>Tool</dt><dd>{{range $i, $t := .}}{{if $i}}, {{end}}<code>{{$t}}</code>{{end}}</dd>{{end}}
+<dt>Saw</dt><dd><ul>{{range .Saw}}<li>{{.}}</li>{{end}}</ul></dd>
+{{with .Evidence}}<dt>Proof</dt><dd><pre>{{.}}</pre></dd>{{end}}
+{{with .Fix}}<dt>Fix</dt><dd>{{.}}</dd>{{end}}
+{{with .Source}}<dt>Why</dt><dd><a href="{{.}}">{{.}}</a></dd>{{end}}
+</dl>
+</article>
+{{end}}
+{{with .Problems}}<h2 class="bad">Fix these</h2>{{range .}}{{template "group" .}}{{end}}{{end}}
+{{with .Unknown}}<h2 class="look">Could not be checked</h2>{{range .}}{{template "group" .}}{{end}}{{end}}
+{{with .Look}}<h2 class="look">Worth a look</h2><p class="soft">These never fail a scan.</p>{{range .}}{{template "group" .}}{{end}}{{end}}
+
+{{with .Report.Tools}}<h2>Tools</h2>
+<table class="tools">{{range .}}<tr><td><code>{{.Name}}</code></td><td class="soft">{{range $i, $p := .RiskyParams}}{{if $i}}, {{end}}{{$p}}{{end}}</td></tr>{{end}}</table>{{end}}
+{{with .Attack}}<p>No tool was called. To try real attacks on your own server, isolated in Docker:</p><pre>{{.}}</pre>{{end}}
+
+{{if .Passed}}<details><summary>{{.Passed}} checks passed</summary><ul>{{range .Checks}}{{if eq .Status "PASS"}}<li><code>{{.ID}}{{with .Tool}} {{.}}{{end}}</code> {{.Detail}}</li>{{end}}{{end}}</ul></details>{{end}}
+{{with .ServerStderr}}<details{{if eq $.ExitCode 3}} open{{end}}><summary>What the server printed to stderr</summary><pre>{{.}}</pre></details>{{end}}
+
+<footer class="soft">{{.Scanner}}, {{.Started.Format "2 January 2006, 15:04 UTC"}}, {{.Mode}} scan over {{.Transport}}{{if .Isolated}}, isolated in Docker{{end}}, {{printf "%.1f" .Seconds}} s. Exit code {{.ExitCode}}.</footer>
+</main>
+</body>
+</html>

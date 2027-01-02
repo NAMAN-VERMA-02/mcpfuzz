@@ -1,7 +1,8 @@
-// Command mcpfuzz scans an MCP server for spec-conformance bugs and security problems.
+// Command mcpfuzz checks an MCP server: does it start, will clients accept it, is it safe?
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,83 +12,115 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/NAMAN-VERMA-02/mcpfuzz/internal/rpc"
 	"github.com/NAMAN-VERMA-02/mcpfuzz/internal/scan"
 )
 
-const usage = `mcpfuzz scans an MCP server for spec-conformance bugs and security problems.
+const usage = `mcpfuzz checks your MCP server: does it start, will Claude and OpenAI accept
+its tools, does it follow the spec, is it safe?
 
-Usage:
-  mcpfuzz scan [flags] -- <server command...>      a server that speaks stdio
-  mcpfuzz scan --url http://localhost:3000/mcp      a running Streamable HTTP server
+  mcpfuzz                                  find the server in this folder and check it
+  mcpfuzz node dist/index.js               check the server this command starts
+  mcpfuzz http://localhost:3000/mcp        check a server that is already running
 
-The server is untrusted code. Give --image to run it isolated in Docker, or
---run-on-host to run it directly on this machine with your user's rights.
-With --url you start the server yourself. Only passive checks run, and an address
-that is not on this machine needs --i-own-this-target.
+Put flags before the command:
 
-Passive (the default) detects the protocol era, checks conformance, lists every
-tool and analyses schemas and descriptions. It calls no tools.
+  --html <file>            also write the report as a web page
+  --json <file>            also write the report as JSON; - prints only the JSON
+  --start-timeout <time>   how long the server may take to start, and to list its
+                           tools the first time (default 30s). With an address: wait
+                           this long for the server to come up
+  --timeout <time>         how long every other answer may take (default 10s)
+  --image <image>          run the command inside this local Docker image, isolated
+  --run-on-host            do not ask before running a server mcpfuzz found itself
+  --url <address>          the same as giving the address on its own
+  --version                print the version
 
-Active (--active) also sends attack payloads to allow-listed tools. It needs
---allow-tools, --allowed-root, --i-own-this-target and --image: the server must
-run isolated in Docker, or the active part is INCONCLUSIVE.
+A scan reads the tool list and calls no tools. To also try real attacks on your own
+server, isolated in Docker:
 
-Exit codes: 0 pass, 1 findings, 2 inconclusive, 3 could not run.
-Only scan servers you own or are authorised to test.
+  --active                 send attack arguments to the tools you name
+  --allow-tools <a,b>      the tools that may be called
+  --allowed-root <dir>     the folder the server may use inside the container, e.g. /work
+  --i-own-this-target      you own this server or may test it; also needed for an
+                           address on another machine
+
+Exit codes: 0 no problems, 1 problems found, 2 something could not be checked,
+3 nothing could be checked.
 `
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "scan" {
-		if len(os.Args) >= 2 && (os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help") {
-			fmt.Print(usage)
-			return
-		}
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(3)
-	}
-	os.Exit(run(os.Args[2:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	active := fs.Bool("active", false, "send attack payloads to allow-listed tools (needs every flag below and --image)")
-	allow := fs.String("allow-tools", "", "comma-separated tools that active probes may call")
-	root := fs.String("allowed-root", "", "directory the server may touch, as the container sees it, e.g. /work")
-	owner := fs.Bool("i-own-this-target", false, "confirm you own or are authorised to test this server")
-	image := fs.String("image", "", "run the server command inside this local Docker image, isolated")
-	onHost := fs.Bool("run-on-host", false, "run the server directly on this machine, unisolated (only for code you trust)")
-	endpoint := fs.String("url", "", "scan a running Streamable HTTP server at this address instead of starting a command")
-	jsonOut := fs.String("json", "", "write the JSON report to this file")
-	timeout := fs.Duration("timeout", 10*time.Second, "deadline for each call")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "scan": // the only way to start a scan before 0.3
+			args = args[1:]
+		case "help":
+			args = []string{"--help"}
+		case "version":
+			args = []string{"--version"}
 		}
-		return 3
 	}
-	argv := fs.Args()
+	fs := flag.NewFlagSet("mcpfuzz", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // the errors are printed below, without the whole usage text
+	active := fs.Bool("active", false, "")
+	allow := fs.String("allow-tools", "", "")
+	root := fs.String("allowed-root", "", "")
+	owner := fs.Bool("i-own-this-target", false, "")
+	image := fs.String("image", "", "")
+	onHost := fs.Bool("run-on-host", false, "")
+	endpoint := fs.String("url", "", "")
+	jsonOut := fs.String("json", "", "")
+	htmlOut := fs.String("html", "", "")
+	timeout := fs.Duration("timeout", 10*time.Second, "")
+	startTimeout := fs.Duration("start-timeout", scan.DefaultStartTimeout, "")
+	version := fs.Bool("version", false, "")
 	fail := func(msg string) int {
 		fmt.Fprintln(stderr, "mcpfuzz:", msg)
 		return 3
 	}
+	err := fs.Parse(args)
+	argv := fs.Args()
+	if err == nil && *endpoint == "" && len(argv) > 0 && isURL(argv[0]) {
+		*endpoint = argv[0]
+		err = fs.Parse(argv[1:]) // an address takes no arguments, so what follows is ours
+		argv = fs.Args()
+	}
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, usage)
+		return 0
+	case err != nil:
+		return fail(err.Error() + "\nRun mcpfuzz --help to see the flags.")
+	case *version:
+		fmt.Fprintln(stdout, "mcpfuzz", scan.Version)
+		return 0
+	}
+
 	if *endpoint != "" {
 		if err := checkURL(*endpoint, *owner); err != nil {
 			return fail(err.Error())
 		}
 		if len(argv) > 0 || *image != "" || *onHost {
-			return fail("--url scans a server that is already running; drop the command, --image and --run-on-host")
+			return fail("an address means the server is already running: drop the command, --image and --run-on-host")
 		}
 		if *active {
-			return fail("--active needs --image: attack payloads are never sent to a server mcpfuzz did not isolate itself")
+			return fail("--active needs --image: attacks are never sent to a server mcpfuzz did not isolate itself")
 		}
-	} else if len(argv) == 0 {
-		return fail("no server command; put it after --, or use --url")
+	}
+	if *image != "" && *onHost {
+		return fail("choose one: --image runs the server isolated in Docker, --run-on-host runs it on this machine")
 	}
 	var tools []string
 	for _, t := range strings.Split(*allow, ",") {
@@ -98,20 +131,68 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *active {
 		switch {
 		case len(tools) == 0:
-			return fail("--active needs --allow-tools: name every tool the probes may call")
+			return fail("--active needs --allow-tools: name every tool the attacks may call")
 		case *root == "":
 			return fail("--active needs --allowed-root")
 		case !*owner:
-			return fail("--active needs --i-own-this-target: only probe servers you own or are authorised to test")
+			return fail("--active needs --i-own-this-target: only attack servers you own or are authorised to test")
+		case *image == "" && !*onHost:
+			return fail("--active needs --image: attacks only run on a server isolated in Docker")
+		case len(argv) == 0:
+			return fail("--active needs the command that starts the server inside the image")
 		}
 	} else if len(tools) > 0 || *root != "" {
 		return fail("--allow-tools and --allowed-root only apply with --active")
 	}
-	if *endpoint == "" && (*image == "") != *onHost {
-		return fail("choose where the server runs: --image <docker image> (isolated), or --run-on-host if you trust its code")
+	var wait time.Duration // for an address, only who asks for it has to wait
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "start-timeout" {
+			wait = *startTimeout
+		}
+	})
+	if *timeout <= 0 || *startTimeout <= 0 {
+		return fail("--timeout and --start-timeout must be positive")
 	}
-	if *timeout <= 0 {
-		return fail("--timeout must be positive")
+
+	if *endpoint == "" && len(argv) == 0 {
+		if *image != "" {
+			return fail("--image needs the command that starts the server inside the image")
+		}
+		found, from, err := detect(".")
+		if err != nil {
+			return fail(err.Error())
+		}
+		argv = found
+		fmt.Fprintf(stderr, "Found your server in %s: %s\n", from, joinCommand(argv))
+		if !*onHost && !confirm(stdin, stderr) {
+			return fail("nothing was run. To skip the question, for example in CI, add --run-on-host or give the command yourself")
+		}
+	}
+	if len(argv) == 1 && strings.ContainsFunc(argv[0], unicode.IsSpace) {
+		words, err := splitCommand(argv[0])
+		if _, missing := os.Stat(argv[0]); missing == nil { // a program with a space in its name
+			words, err = argv, nil
+		}
+		if err != nil {
+			return fail(err.Error())
+		}
+		for len(words) > 1 && envRE.MatchString(words[0]) {
+			name, value, _ := strings.Cut(words[0], "=")
+			os.Setenv(name, value)
+			words = words[1:]
+		}
+		argv = words
+	}
+	if len(argv) > 0 {
+		if hint := runner(argv[0]); hint != "" {
+			return fail(fmt.Sprintf("%s is a file, not a command. Try: mcpfuzz %s %s", argv[0], hint, strings.Join(argv, " ")))
+		}
+	}
+
+	if !slices.Contains(args, "--") {
+		if name := misplaced(argv); name != "" {
+			defer fmt.Fprintf(stderr, "\nNote: %s stands after the command, so it went to your server. Flags for mcpfuzz go first:\n  mcpfuzz %s ... %s ...\n", name, name, argv[0])
+		}
 	}
 
 	target := scan.Target{Display: argv, Command: func() ([]string, func()) { return argv, nil }}
@@ -134,31 +215,131 @@ func run(args []string, stdout, stderr io.Writer) int {
 		onInterrupt(func() {})
 	}
 
-	rep, err := scan.Run(target, scan.Options{Active: *active, AllowTools: tools, Timeout: *timeout})
+	progress, done := progressLine(stderr)
+	rep, err := scan.Run(target, scan.Options{Active: *active, AllowTools: tools, Timeout: *timeout,
+		StartTimeout: *startTimeout, WaitForURL: wait, Progress: progress})
+	done()
 	if err != nil {
 		return fail(err.Error())
 	}
-	summary(stdout, rep)
+	v := newView(rep)
+	var failed error
 	if *jsonOut != "" {
 		b, _ := json.MarshalIndent(rep, "", "  ")
-		if err := os.WriteFile(*jsonOut, append(b, '\n'), 0o644); err != nil {
-			return fail("writing the report: " + err.Error())
+		b = append(b, '\n')
+		if *jsonOut == "-" {
+			stdout.Write(b)
+		} else {
+			failed = os.WriteFile(*jsonOut, b, 0o644)
 		}
 	}
+	if *htmlOut != "" {
+		if err := writeHTML(*htmlOut, v); err != nil {
+			failed, *htmlOut = err, ""
+		}
+	}
+	if *jsonOut != "-" {
+		writeText(stdout, v, colours(stdout), *htmlOut)
+	}
+	if failed != nil {
+		return fail("writing the report: " + failed.Error())
+	}
 	return rep.ExitCode
+}
+
+func isURL(s string) bool {
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
 }
 
 // checkURL accepts an http(s) address on this machine, or any other one the user vouches for.
 func checkURL(raw string, owner bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return fmt.Errorf("--url must be an http or https address, got %q", raw)
+		return fmt.Errorf("the address must start with http:// or https://, got %q", raw)
 	}
 	ip := net.ParseIP(u.Hostname())
 	if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) && !owner {
 		return fmt.Errorf("%s is not on this machine: add --i-own-this-target if you own it or are authorised to test it", u.Hostname())
 	}
 	return nil
+}
+
+var envRE = regexp.MustCompile(`^[A-Za-z_]\w*=`)
+
+// splitCommand splits a command that came as one text, the way a shell does, but runs
+// nothing in it. A backslash stands for itself, so that Windows paths work, except before
+// a quote, before a space, and before another one inside double quotes.
+func splitCommand(s string) ([]string, error) {
+	var words []string
+	var word []rune
+	var quote rune
+	started := false
+	in := []rune(s)
+	for i := 0; i < len(in); i++ {
+		r, next := in[i], rune(0)
+		if i+1 < len(in) {
+			next = in[i+1]
+		}
+		switch {
+		case r == '\\' && (quote == '"' && (next == '"' || next == '\\') || quote == 0 && (next == '"' || next == '\'' || next == ' ')):
+			word, started = append(word, next), true
+			i++
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote == 0 && (r == '"' || r == '\''):
+			quote, started = r, true
+		case quote == 0 && unicode.IsSpace(r):
+			if started {
+				words = append(words, string(word))
+			}
+			word, started = nil, false
+		default:
+			word, started = append(word, r), true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("the command has a quote (%c) that is never closed: %s", quote, s)
+	}
+	if started {
+		words = append(words, string(word))
+	}
+	return words, nil
+}
+
+// misplaced returns a flag of mcpfuzz that stands behind the command. Flags that many
+// servers have too, such as --url and --timeout, do not count.
+func misplaced(argv []string) string {
+	for i, a := range argv {
+		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if i > 0 && strings.HasPrefix(a, "-") && slices.Contains([]string{"html", "json", "start-timeout", "run-on-host",
+			"image", "active", "allow-tools", "allowed-root", "i-own-this-target"}, name) {
+			return "--" + name
+		}
+	}
+	return ""
+}
+
+// runner names the program that runs a script the user gave without one.
+func runner(file string) string {
+	if _, err := os.Stat(file); err != nil {
+		return ""
+	}
+	return map[string]string{".js": "node", ".mjs": "node", ".cjs": "node", ".ts": "npx tsx", ".py": "python"}[strings.ToLower(filepath.Ext(file))]
+}
+
+// confirm asks before running a command the user did not type. The folder may be a
+// project they only just downloaded. No terminal, or no answer, means no.
+func confirm(stdin io.Reader, stderr io.Writer) bool {
+	if f, ok := stdin.(*os.File); ok && !isTerminal(f) {
+		return false
+	}
+	fmt.Fprint(stderr, "It runs on this computer with your rights. Start it? [Y/n] ")
+	answer, err := bufio.NewReader(stdin).ReadString('\n')
+	if err != nil {
+		return false
+	}
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "" || answer == "y" || answer == "yes"
 }
 
 // onInterrupt kills every server process and removes temporary files on Ctrl-C.
@@ -171,47 +352,4 @@ func onInterrupt(cleanup func()) {
 		cleanup()
 		os.Exit(3)
 	}()
-}
-
-func summary(w io.Writer, r *scan.Report) {
-	fmt.Fprintf(w, "mcpfuzz: %s (exit %d)\n", r.Verdict, r.ExitCode)
-	era := "unknown"
-	if r.Era != "" {
-		era = r.Era + " (" + r.ProtocolVersion + ")"
-	}
-	iso := "not isolated"
-	if r.Isolated {
-		iso = "isolated in Docker"
-	}
-	if r.Transport == "http" {
-		iso = "Streamable HTTP"
-	}
-	fmt.Fprintf(w, "era: %s · %s scan · %s · %d tools\n\n", era, r.Mode, iso, len(r.Tools))
-	passed := 0
-	for _, c := range r.Checks {
-		if c.Status == scan.Pass {
-			passed++
-			continue
-		}
-		where := c.Tool
-		if c.Param != "" {
-			where += "." + c.Param
-		}
-		if where != "" {
-			where = " [" + where + "]"
-		}
-		fmt.Fprintf(w, "%-12s %s%s: %s\n", c.Status, c.ID, where, c.Detail)
-		if c.Evidence != "" {
-			fmt.Fprintf(w, "             evidence: %s\n", c.Evidence)
-		}
-	}
-	fmt.Fprintf(w, "%-12s %d checks\n", "PASS", passed)
-	for _, t := range r.Tools {
-		if len(t.RiskyParams) > 0 {
-			fmt.Fprintf(w, "hint         %s has %s\n", t.Name, strings.Join(t.RiskyParams, ", "))
-		}
-	}
-	if r.Verdict == scan.VerdictInconclusive && r.ServerStderr != "" {
-		fmt.Fprintf(w, "server stderr: %s\n", r.ServerStderr)
-	}
 }
