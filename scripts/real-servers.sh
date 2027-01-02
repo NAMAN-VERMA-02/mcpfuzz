@@ -29,8 +29,8 @@ declare -A cmd=(
 [ -x "$S/uv-bin/mcp-server-fetch.exe" ] && cmd[fetch]="$S/uv-bin/mcp-server-fetch.exe" && cmd[git]="$S/uv-bin/mcp-server-git.exe --repository $S/work/repo"
 
 for name in filesystem memory everything fetch git; do
-  # 60 s per call: the Python servers need about 15 s to start on a cold cache.
-  MEMORY_FILE_PATH="$S/work/memory.jsonl" $bin scan --run-on-host --timeout 60s --json "$out/$name.json" -- ${cmd[$name]} > "$out/$name.txt"
+  # The Python servers can need 25 s to start on a cold cache.
+  MEMORY_FILE_PATH="$S/work/memory.jsonl" $bin --start-timeout 120s --json "$out/$name.json" -- ${cmd[$name]} > "$out/$name.txt"
   echo "$name: exit $?"
 done
 
