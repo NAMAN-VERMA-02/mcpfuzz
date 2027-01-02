@@ -49,12 +49,44 @@ jobs:
       - name: Vulnerable gets FINDINGS, fixed gets PASS, in both eras
         run: bash scripts/e2e.sh
 
+  # False findings cost the most trust, and most servers are built on an official SDK.
+  sdks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: A plain server on each official SDK passes
+        run: bash scripts/sdk-servers.sh "$RUNNER_TEMP/sdks"
+
+  # The npm package, installed and run the way `npx mcpfuzz` does it.
+  npm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: Pack, install and scan the fixed server
+        shell: bash
+        run: |
+          set -eu
+          bash scripts/npm-pack.sh
+          go build -o bin/ ./testservers/fixed
+          npm install --prefix "$RUNNER_TEMP/app" ./dist/mcpfuzz-*.tgz
+          "$RUNNER_TEMP/app/node_modules/.bin/mcpfuzz" bin/fixed -era modern
+
   # The GitHub Action, used the way an MCP server's own CI would use it.
   action:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +98,7 @@ jobs:
         id: fixed
         uses: ./
         with:
-          command: bin/fixed -era modern
+          command: NAME=x "bin/fixed" -era modern
       - name: Vulnerable server is caught
         id: vulnerable
         uses: ./

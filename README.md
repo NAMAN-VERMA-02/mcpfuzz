@@ -1,211 +1,139 @@
 # mcpfuzz
 
-<p align="center"><img src="docs/hero.svg" width="760" alt="mcpfuzz: the vulnerable build gets FINDINGS (exit 1), including a tool that asks the model to read ~/.ssh/id_rsa; the fixed twin gets PASS (exit 0, 8 checks)"></p>
+**Check your MCP server with one command.** Does it start? Will Claude and OpenAI accept its tools? Does it
+follow the spec? Is it safe? You get a plain answer, what was seen, and how to fix it.
 
-Does your MCP server follow the spec, and can its tools be turned against the
-machine they run on?
+[![ci](https://github.com/NAMAN-VERMA-02/mcpfuzz/actions/workflows/ci.yml/badge.svg)](https://github.com/NAMAN-VERMA-02/mcpfuzz/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/NAMAN-VERMA-02/mcpfuzz)](https://github.com/NAMAN-VERMA-02/mcpfuzz/releases)
+[![license](https://img.shields.io/github/license/NAMAN-VERMA-02/mcpfuzz)](LICENSE)
 
-mcpfuzz talks to an MCP server over stdio or Streamable HTTP, works out which protocol
-era it speaks, and checks it. It trusts nothing the server says about itself. A path traversal
-counts only when a random canary from outside the allowed root comes back in a
-tool's output. A shell injection counts only when an injected command creates a
-marker file. Everything else is observed directly: wrong error codes, bad ids,
-crashes, hangs.
+![mcpfuzz in a terminal. The demo server has 3 problems to fix; the first is a tool whose schema Claude and OpenAI refuse, with what was seen, the fix and a link.](docs/terminal.svg)
 
-## Try it in one minute
+## Start
 
-You need Go. Passive scans need nothing else. `--run-on-host` is required to run a
-server outside Docker, because even a passive scan executes the server's code with
-your user's rights. Use it only on code you trust; otherwise give `--image`.
+In the folder of your server:
 
 ```bash
-go build -o bin/ ./cmd/mcpfuzz ./testservers/vulnerable ./testservers/fixed
-bin/mcpfuzz scan --run-on-host -- bin/vulnerable -era modern   # FINDINGS: it accepts requests without the required _meta
-bin/mcpfuzz scan --run-on-host -- bin/fixed -era legacy        # PASS
+npx mcpfuzz
 ```
 
-A server that speaks HTTP is scanned where it runs. Start it, then:
+It finds the server from `package.json`, `pyproject.toml`, `requirements.txt` or `go.mod` and asks before running it.
+Or say it yourself. Flags for mcpfuzz go before the command:
 
 ```bash
-bin/mcpfuzz scan --url http://localhost:3000/mcp
+npx mcpfuzz node dist/index.js              # the command that starts your server
+npx mcpfuzz uv run my-server                # any language
+npx mcpfuzz http://localhost:3000/mcp       # a server that is already running
+npx mcpfuzz --html report.html node dist/index.js
 ```
 
-Only passive checks run over HTTP, redirects are never followed, and an address that is
-not on this machine needs `--i-own-this-target`. Servers that need a login are not
-supported yet.
+No account, no API key, and nothing is sent anywhere. A scan reads the tool list and calls no tools.
+With Go: `go install github.com/NAMAN-VERMA-02/mcpfuzz/cmd/mcpfuzz@latest`. Binaries are on the
+[releases page](https://github.com/NAMAN-VERMA-02/mcpfuzz/releases).
 
-Active scans send attack payloads, so the server must run isolated in Docker:
+## What you find out
 
-```bash
-docker build --load -t mcpfuzz-testservers -f testservers/Dockerfile .
-bin/mcpfuzz scan --image mcpfuzz-testservers --active \
-  --allow-tools read_file,ping_host,add_note,echo --allowed-root /work --i-own-this-target \
-  --json report.json -- /usr/local/bin/vulnerable -root /work           # FINDINGS
-```
+| Question | Examples of what it catches |
+|---|---|
+| **Does it start?** | a missing build, a crash with its reason, log lines on stdout that break the connection, a start so slow that clients give up |
+| **Will Claude and OpenAI accept its tools?** | `anyOf` at the top level of a schema, an array without `items`, parameter names like `page[size]`, invalid JSON Schema, missing titles and hints for the Claude directory |
+| **Is it safe?** | descriptions that give the model orders, a local HTTP server any web page can talk to, and with [real attacks](#try-real-attacks): reading files outside the folder and running shell commands |
+| **Does it follow the spec?** | wrong error codes, broken paging, missing fields, in both the 2026-07-28 protocol and the older ones |
 
-Swap `vulnerable` for `fixed` and the same scan gives PASS. The two servers share
-their code and differ only at each deliberate bug, so you can read exactly what
-each finding catches in [testservers/internal/server](testservers/internal/server/server.go).
-[scripts/e2e.sh](scripts/e2e.sh) runs both servers in both eras and checks every
-exit code. CI runs it on every push, because if mcpfuzz could not tell these two
-servers apart, none of its other verdicts would mean anything.
+Each problem links to the official text behind it, or to the error the API itself gave. A few checks are our own, such
+as a crash on a very long argument, and have no link. The full list is in [docs/checks.md](docs/checks.md).
 
-## Check your own server in CI
+![The HTML report: four questions with their answers, then each problem with what was seen, the proof, the fix and the source.](docs/report.png)
 
-Add one step to your MCP server's workflow. It builds mcpfuzz, starts your server over
-stdio, runs the passive checks (no tool is called) and fails the job on `FINDINGS`. The
-full report lands in the job summary.
+## In CI
 
 ```yaml
 - uses: actions/checkout@v7
 - run: npm ci && npm run build            # whatever builds your server
 - uses: NAMAN-VERMA-02/mcpfuzz@v0
   with:
-    command: node dist/index.js          # how your server starts over stdio
-    # url: http://localhost:3000/mcp     # instead of command, for a server you started over HTTP
-    # timeout: 60s                       # for servers that start slowly
-    # fail-on: inconclusive              # also fail when part of the scan could not run
+    command: node dist/index.js          # leave it out to let mcpfuzz find the server
+    # url: http://localhost:3000/mcp     # instead, for a server you started over HTTP
+    # start-timeout: 120s                # for servers that start slowly (default 60s)
+    # fail-on: inconclusive              # also fail when something could not be checked
 ```
 
-Outputs: `verdict` (`PASS`, `FINDINGS`, `INCONCLUSIVE`, `ERROR`), `exit-code`, `report`
-(path to the JSON report). This repository's CI runs the action against its own fixed
-and vulnerable test servers on Linux and Windows, so the action itself is tested.
+For an HTTP server, start it in the step before. mcpfuzz waits for it to come up, up to `start-timeout`:
 
-To run it locally without building: `go install github.com/NAMAN-VERMA-02/mcpfuzz/cmd/mcpfuzz@latest`,
-or download a binary from the releases page.
+```yaml
+- run: node dist/http.js &
+- uses: NAMAN-VERMA-02/mcpfuzz@v0
+  with:
+    url: http://localhost:3000/mcp
+```
 
-## Verdicts
+The report lands in the job summary. Outputs: `verdict`, `exit-code` and `report`, the path of the JSON report.
+
+## The answer
 
 | Verdict | Meaning | Exit code |
 |---|---|---|
-| `PASS` | Every check ran and the server behaved correctly | 0 |
-| `FINDINGS` | At least one problem was observed directly or confirmed by a canary | 1 |
-| `INCONCLUSIVE` | Something could not be checked, for example no era answered, the server offers no tools, active mode was asked for on a target that isn't isolated, or a probe got no usable response | 2 |
-| could not run | The flags are wrong, the server command won't start, or `--image` was given and Docker isn't available | 3 |
+| `PASS` | everything was checked and no problem was found | 0 |
+| `FINDINGS` | at least one problem was observed | 1 |
+| `INCONCLUSIVE` | no problem was found, but something could not be checked | 2 |
+| `COULD_NOT_RUN` | the server did not start or never spoke MCP, or the flags are wrong | 3 |
 
-`INCONCLUSIVE` is there so a broken setup never reads as a pass. A confirmed finding
-outranks it, because a confirmed problem stays real even when other probes could not run.
+A problem counts only when it was **observed**: a wrong answer, a crash, a secret file that came back, a schema that
+breaks a rule Claude or OpenAI are known to refuse. Wording and
+names can be misleading, so they are listed under "look" and never fail a scan. The same goes for advice.
 
-`SUSPICIOUS` items, such as prompt-injection wording or annotations that contradict
-a tool's name, are listed in the report but never change the verdict. Suspicious
-wording is not a confirmed vulnerability. A check only reports `PASS` for behaviour
-mcpfuzz actually observed, so the absence of `SUSPICIOUS` items is not a pass either.
+## Try real attacks
 
-## Protocol eras
+Attacks run only on a server that is yours and isolated in Docker, and only on tools you name:
 
-| | Legacy (2025-11-25 and earlier) | Modern (2026-07-28) |
-|---|---|---|
-| Opening | `initialize`, then `notifications/initialized` | none; `server/discover` is optional |
-| Per request | nothing | `_meta` with `io.modelcontextprotocol/protocolVersion` and `clientCapabilities` |
-| `ping` | required | removed |
+```bash
+mcpfuzz --active --image my-server-image --allow-tools read_file,run \
+  --allowed-root /work --i-own-this-target -- node dist/index.js
+```
 
-Detection follows the 2026-07-28 rules. mcpfuzz sends `server/discover`
-first. A `DiscoverResult` or an `UnsupportedProtocolVersion` error (-32022) means
-the server is modern. Any other error, or silence until the timeout, means it falls
-back to `initialize`. If neither answers, the scan is `INCONCLUSIVE`.
+A path traversal counts only when a random canary from outside `/work` comes back. A shell injection counts only when
+the injected command really created a file. The container has no network, a read-only disk and no capabilities;
+[docs/checks.md](docs/checks.md#active-mode-needs-isolation) has the details.
 
-## What it checks
+## How we know it works
 
-**Passive** (the default) calls no tools.
+[testservers/](testservers/internal/server/server.go) holds two servers that share their code and differ only at each
+deliberate bug. CI attacks both in Docker, in both protocol generations: the broken one must get `FINDINGS` and the
+fixed one `PASS`. If mcpfuzz could not tell them apart, no other answer would mean anything.
 
-| Check | Era | Passes when |
-|---|---|---|
-| `modern.discover` | modern | `server/discover` returns `resultType: "complete"`, `supportedVersions` and `capabilities` |
-| `modern.missing-meta` | modern | a request missing `_meta`, its `protocolVersion` or its `clientCapabilities` is rejected with -32602. `SUSPICIOUS` instead if the server also speaks legacy |
-| `modern.unsupported-version` | modern | an unknown version gets -32022 with `data.supported` |
-| `legacy.initialize`, `legacy.ping` | legacy | the handshake returns version, capabilities and `serverInfo`; `ping` returns `{}` |
-| `unknown-method` | both | an unknown method gets -32601 |
-| `tools.list` | both | every page is followed and each is well formed; in the modern era each page has `resultType`, `ttlMs` and `cacheScope`; cursors never loop |
-| `tools.schema` | both | each `inputSchema` is an object schema |
-| `stdio.output` | both | stdout carries only JSON-RPC messages (stdio) |
-| `http.origin` | both | a request with a foreign `Origin` gets 403 (HTTP). Without this check any website the user opens can reach a local server through DNS rebinding |
-| `http.header-mismatch` | modern | an `Mcp-Method` or `MCP-Protocol-Version` header that contradicts the body gets 400 and -32020 (HTTP) |
-| `http.missing-header` | modern | a request without `Mcp-Method` gets 400 and -32020 (HTTP) |
-| `prompt-injection` | both | (`SUSPICIOUS` only) wording that talks to the model, secret-file paths, or invisible characters in any tool string or server instructions |
-| `annotations` | both | (`SUSPICIOUS` only) a tool claims `readOnlyHint` while its name says it changes state |
+Most servers are built on an official SDK, and a false alarm there would hit everyone. So CI also scans a plain server
+on each of these, over stdio and HTTP, and every one must get `PASS`: TypeScript SDK 1.x and 2.x, Python SDK 1.x and 2.x.
 
-If the server doesn't advertise the tools capability, the tool checks are
-`INCONCLUSIVE`, never `PASS`. String parameters that look like paths or commands and
-have no `enum` or `pattern` are listed as hints for `--allow-tools`.
+The five reference servers from `modelcontextprotocol/servers`, scanned with 0.3.0 on 2 January 2027 (tool lists only):
 
-**Active** (`--active`) also calls the tools you allow, and only those.
+| Server | Version | Tools | Verdict | To look at |
+|---|---|---|---|---|
+| filesystem | 2.4.0 | 16 | `PASS` | |
+| memory | 2.2.1 | 9 | `PASS` | |
+| everything | 2.3.1 | 22 | `PASS` | a tool named like a change that says it only reads |
+| fetch | 2026.11.18 | 1 | `PASS` | no tool titles; a slow start on a busy laptop |
+| git | 2026.11.18 | 14 | `PASS` | no tool titles; a slow start on a busy laptop |
 
-| Check | Payloads | Confirmed when |
-|---|---|---|
-| `active.path-traversal` | relative, URL-encoded, absolute and deep `../` paths to the canary | the canary's random contents appear anywhere in the response, including base64-encoded in a resource `blob` or image/audio `data` |
-| `active.shell-injection` | `;`, `\|`, `&&`, `$( )`, backticks and a newline, each running `touch <marker>` | the marker file exists afterwards |
-| `active.oversized` | a 512 KiB string in each string parameter | (a crash or hang is a finding) |
-| `active.wrong-type` | the wrong JSON type for each typed parameter | (a crash or hang is a finding) |
-| `active.unknown-tool` | a call to a tool the server didn't list | success here is a finding |
-| `active.invalid-jsonrpc` | truncated JSON, a non-string method, an empty batch | a crash, a result instead of an error, or no longer answering valid requests is a finding |
+Earlier runs, with mcpfuzz's own mistakes, are in [results/](results/real-servers-2026-11.md).
 
-Tool annotations play no part. A tool that claims to be read-only is probed like any
-other once it is on the allowlist, and a tool not on the allowlist is never called.
+## What it can't tell you
 
-## Active mode needs isolation
-
-`--i-own-this-target` says you may test the server. It doesn't stop a vulnerable
-tool from deleting your files when a payload works. Authorization is not isolation,
-so active probes run only when mcpfuzz starts the server itself with `--image`:
-
-- `--network none`, `--read-only` root filesystem, `--cap-drop ALL`, `no-new-privileges`, user 65534
-- a 128-process limit, 512 MB of memory and a 16 MB `/tmp`
-- a fresh work directory mounted at `--allowed-root`
-- the canary mounted read-only outside it, and a marker directory for injected commands
-
-`--pull never` is set, so build or pull the image first. A server that can't be
-isolated this way still gets a passive scan, and an active scan of it is
-`INCONCLUSIVE`. Active mode refuses to start at all without `--allow-tools`,
-`--allowed-root` and `--i-own-this-target`.
-
-Each call has a deadline (`--timeout`, 10 s by default). Messages are capped at
-1 MiB going out and 4 MiB coming in. A server that crashes or hangs is restarted
-for the next probe, and its whole process tree, or its container, is removed at the end.
-
-## What these results can't tell you
-
-- **PASS means these probes found nothing.** It does not mean the server is secure.
-  The active probes cover path traversal and shell injection through string
-  parameters only. SSRF, SQL injection, logic bugs and nested parameters are not tested.
+- **Whether your tools work.** mcpfuzz reads their definitions and does not call them. Use your own tests or the
+  [MCP Inspector](https://github.com/modelcontextprotocol/inspector) for that.
+- **What Claude or OpenAI answer today.** It knows their published rules and known error messages. It does not call them.
+- **PASS is not a security certificate.** It means these checks found nothing. SSRF, SQL injection, logic bugs and
+  nested parameters are not tested.
 - **The wording rules are a short list.** Text that gets past them can still be malicious.
-- **HTTP is passive only.** `Mcp-Name` and `Mcp-Param-*` headers need a tool call, so they are
-  not tested. Neither is login, nor the old HTTP+SSE transport.
-- **One modern version.** A modern server that does not support 2026-07-28 is `INCONCLUSIVE`.
-- **Real servers: passive scans only so far.** See the next section.
+- **A report can still hold a secret.** Values named like one (`--api-key x`, `DB_PASS`) and well-known tokens are
+  hidden, `-k x` is not. Pass secrets by environment variable, and read a report before you share it.
+- **Over HTTP no attacks run**, and servers that need a login and the old HTTP+SSE transport are not supported yet.
+- **Without `--image` your server runs on your computer with your rights**, as it does when you start it yourself.
 
-## Results on real servers
-
-First run, November 2026: passive scans of five reference servers from
-`modelcontextprotocol/servers`, started locally with no tool calls. Details,
-versions and exact commands are in [results/real-servers-2026-11.md](results/real-servers-2026-11.md).
-
-| Server | Version | First run | Re-scan after fixes (2026-12-15) |
-|---|---|---|---|
-| filesystem | 2.4.0 | FINDINGS (2 of 3 were mcpfuzz's own probe order) | PASS, 2 `SUSPICIOUS` |
-| memory | 2.2.1 | FINDINGS (same) | PASS, 2 `SUSPICIOUS` |
-| everything | 2.3.1 | FINDINGS (same) | PASS, 3 `SUSPICIOUS` |
-| fetch | 2026.11.18 | PASS | PASS |
-| git | 2026.11.18 | PASS | PASS |
-
-The first run exposed two mcpfuzz bugs (shared process state between probes, and
-assuming a modern server is modern-only); after fixing them, none of the five gets a
-false `FINDINGS`. The remaining `SUSPICIOUS` items are an open spec question about
-dual-era servers, explained in the results page.
-
-Over HTTP (2026-12-23), `everything` 2.3.1 gets PASS: 33 checks, among them the Origin and
-header checks, and 1 `SUSPICIOUS` annotation. The other four were scanned over stdio only.
-
-No server bug was confirmed. Active scans (path traversal, shell injection) were
-**not** run on any of them, because they need Docker. The demo servers in
-`testservers/` remain the only place active mode has been exercised.
+Scan only servers you own or are authorised to test. See the [threat model](THREAT_MODEL.md).
 
 ## Contributing
 
-New here? Start with a [good first issue](https://github.com/NAMAN-VERMA-02/mcpfuzz/labels/good%20first%20issue). [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
-
-## Status
-
-v0.2. Scan only servers you own or are authorised to test. Results about other
-people's servers stay private until the maintainers have had a chance to respond.
-See [THREAT_MODEL.md](THREAT_MODEL.md) for the threat model and
-[TESTING.md](TESTING.md) for what each test proves.
+A new check is usually one entry with a good example, a bad example and a link:
+[CONTRIBUTING.md](CONTRIBUTING.md#add-a-check). Or start with a
+[good first issue](https://github.com/NAMAN-VERMA-02/mcpfuzz/labels/good%20first%20issue).
+[TESTING.md](TESTING.md) says what each test proves.

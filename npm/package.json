@@ -1,0 +1,13 @@
+{
+  "name": "mcpfuzz",
+  "version": "0.0.0",
+  "description": "Check your MCP server with one command: does it start, will Claude and OpenAI accept its tools, does it follow the spec, is it safe?",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "testing", "security", "conformance", "claude", "openai"],
+  "homepage": "https://github.com/NAMAN-VERMA-02/mcpfuzz#readme",
+  "bugs": "https://github.com/NAMAN-VERMA-02/mcpfuzz/issues",
+  "repository": { "type": "git", "url": "git+https://github.com/NAMAN-VERMA-02/mcpfuzz.git", "directory": "npm" },
+  "license": "Apache-2.0",
+  "bin": { "mcpfuzz": "bin/mcpfuzz.js" },
+  "files": ["bin"],
+  "engines": { "node": ">=18" }
+}

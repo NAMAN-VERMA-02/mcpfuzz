@@ -1,7 +1,7 @@
 name: mcpfuzz
 description: >-
-  Check your MCP server for protocol conformance (2026-07-28 and legacy eras) on every push,
-  with a passive scan that calls no tools.
+  Check your MCP server on every push: does it start, will Claude and OpenAI accept its tools,
+  does it follow the spec, is it safe? The scan calls no tools.
 author: NAMAN-VERMA-02
 branding:
   icon: shield
@@ -13,24 +13,27 @@ branding:
 #   - run: npm ci && npm run build          # whatever builds your server
 #   - uses: NAMAN-VERMA-02/mcpfuzz@v0
 #     with:
-#       command: node dist/index.js        # how to start the server over stdio
+#       command: node dist/index.js        # leave it out to let mcpfuzz find the server
 #
-# The scan runs your server on the runner (`--run-on-host`): only point it at code from this
-# repository. Active probes (attack payloads) need Docker isolation and are not run here.
+# The scan runs your server on the runner: only point it at code from this repository. Active probes (attack payloads) need Docker isolation and are not run here.
 
 inputs:
   command:
-    description: The command that starts the MCP server over stdio, e.g. `node dist/index.js` or `uv run my-server`. Give this or `url`.
+    description: The command that starts the MCP server over stdio, e.g. `node dist/index.js` or `API_KEY=x uv run my-server`. Quote a word that has a space in it. Without it and `url`, mcpfuzz finds the server from package.json, pyproject.toml or go.mod.
     required: false
     default: ""
   url:
-    description: The address of a Streamable HTTP server that an earlier step started, e.g. `http://localhost:3000/mcp`.
+    description: The address of a Streamable HTTP server that an earlier step started, e.g. `http://localhost:3000/mcp`. mcpfuzz waits for it, up to `start-timeout`.
     required: false
     default: ""
   timeout:
-    description: Deadline for each call. Raise it for servers that start slowly (Python servers on a cold cache can take 15 s).
+    description: How long each answer may take.
     required: false
     default: 30s
+  start-timeout:
+    description: How long the server may take to start, or to come up at `url`. Python servers on a cold cache can take 25 s.
+    required: false
+    default: 60s
   fail-on:
     description: "When to fail the job: `findings` (default), `inconclusive` (findings or an unchecked part), or `never`."
     required: false
@@ -42,13 +45,13 @@ inputs:
 
 outputs:
   verdict:
-    description: PASS, FINDINGS, INCONCLUSIVE or ERROR.
+    description: PASS, FINDINGS, INCONCLUSIVE or COULD_NOT_RUN.
     value: ${{ steps.scan.outputs.verdict }}
   exit-code:
     description: "mcpfuzz's exit code: 0 pass, 1 findings, 2 inconclusive, 3 could not run."
     value: ${{ steps.scan.outputs.exit-code }}
   report:
-    description: Path to the JSON report.
+    description: Path to the JSON report. Empty when there was no scan, for example because no server was found.
     value: ${{ steps.scan.outputs.report }}
 
 runs:
@@ -70,19 +73,25 @@ runs:
         MCP_COMMAND: ${{ inputs.command }}
         MCP_URL: ${{ inputs.url }}
         MCP_TIMEOUT: ${{ inputs.timeout }}
+        MCP_START_TIMEOUT: ${{ inputs.start-timeout }}
         FAIL_ON: ${{ inputs.fail-on }}
       run: |
         bin="$RUNNER_TEMP/mcpfuzz-bin/mcpfuzz"; [ -x "$bin.exe" ] && bin="$bin.exe"
         report="$RUNNER_TEMP/mcpfuzz-report.json"
-        # MCP_COMMAND is split into words on purpose: it is a command line written by the workflow author.
+        rm -f "$report"
         if [ -n "$MCP_COMMAND" ] && [ -n "$MCP_URL" ]; then echo "::error::give command or url, not both"; exit 3; fi
-        if [ -n "$MCP_URL" ]; then target=(--url "$MCP_URL"); else target=(--run-on-host -- $MCP_COMMAND); fi
+        if [ -n "$MCP_URL" ]; then target=(--url "$MCP_URL"); else
+          target=(--run-on-host)
+          [ -z "$MCP_COMMAND" ] || target+=(-- "$MCP_COMMAND") # mcpfuzz splits it
+        fi
+        # A line of the server's own text must not work as a command to the runner.
+        stop="mcpfuzz-$RANDOM$RANDOM$RANDOM"; echo "::stop-commands::$stop"
         set +e
-        "$bin" scan --timeout "$MCP_TIMEOUT" --json "$report" "${target[@]}" | tee "$RUNNER_TEMP/mcpfuzz.txt"
-        code=${PIPESTATUS[0]}
+        "$bin" --timeout "$MCP_TIMEOUT" --start-timeout "$MCP_START_TIMEOUT" --json "$report" "${target[@]}" 2>&1 | tee "$RUNNER_TEMP/mcpfuzz.txt"
+        code=${PIPESTATUS[0]}; echo "::$stop::"
         set -e
-        case $code in 0) v=PASS ;; 1) v=FINDINGS ;; 2) v=INCONCLUSIVE ;; *) v=ERROR ;; esac
-        { echo "verdict=$v"; echo "exit-code=$code"; echo "report=$report"; } >> "$GITHUB_OUTPUT"
+        case $code in 0) v=PASS ;; 1) v=FINDINGS ;; 2) v=INCONCLUSIVE ;; *) v=COULD_NOT_RUN ;; esac
+        { echo "verdict=$v"; echo "exit-code=$code"; [ ! -f "$report" ] || echo "report=$report"; } >> "$GITHUB_OUTPUT"
         { echo "### mcpfuzz: $v"; echo; echo '```text'; cat "$RUNNER_TEMP/mcpfuzz.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         case "$FAIL_ON" in
           never) exit 0 ;;

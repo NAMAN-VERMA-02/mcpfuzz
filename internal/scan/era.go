@@ -3,8 +3,10 @@ package scan
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/NAMAN-VERMA-02/mcpfuzz/internal/rpc"
 )
@@ -16,6 +18,16 @@ type serverInfo struct {
 	instructions string
 }
 
+// listMethod is a request the server must know, for checks that need an ordinary one.
+func listMethod(capabilities map[string]json.RawMessage) string {
+	for _, c := range []string{"tools", "resources", "prompts"} {
+		if capabilities[c] != nil {
+			return c + "/list"
+		}
+	}
+	return "server/discover"
+}
+
 var legacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
 // detectEra follows the stdio binding of 2026-07-28: probe with server/discover;
@@ -23,67 +35,46 @@ var legacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11
 // (another error, silence) means legacy, so fall back to initialize. It returns
 // nil when the era is unknown or unusable, after recording why.
 func (s *session) detectEra() *serverInfo {
-	m, err := s.c.Call("server/discover", map[string]any{"_meta": meta(modernVersion)}, s.opt.Timeout)
-	if err == nil && m.Error == nil {
-		var d struct {
-			ResultType        *string                    `json:"resultType"`
-			SupportedVersions []string                   `json:"supportedVersions"`
-			Capabilities      map[string]json.RawMessage `json:"capabilities"`
-			Instructions      string                     `json:"instructions"`
-		}
-		if json.Unmarshal(m.Result, &d) == nil && d.SupportedVersions != nil {
-			s.era = "modern"
-			if !slices.Contains(d.SupportedVersions, modernVersion) {
-				s.add(Check{ID: "era", Status: Inconclusive,
-					Detail: fmt.Sprintf("modern server does not support %s (supports %s); mcpfuzz speaks only that modern version", modernVersion, strings.Join(d.SupportedVersions, ", "))})
-				return nil
-			}
-			var bad []string
-			if d.ResultType == nil || *d.ResultType != "complete" {
-				bad = append(bad, `resultType must be "complete"`)
-			}
-			if d.Capabilities == nil {
-				bad = append(bad, "capabilities is missing")
-			}
-			s.judge(Check{ID: "modern.discover"}, bad, "server/discover returned a valid DiscoverResult", string(m.Raw))
-			return &serverInfo{version: modernVersion, tools: d.Capabilities["tools"] != nil, instructions: d.Instructions}
-		}
-	}
-	if err == nil && m.Error != nil && m.Error.Code == -32022 {
-		s.era = "modern"
-		s.add(Check{ID: "era", Status: Inconclusive,
-			Detail: "modern server rejected " + modernVersion + " with UnsupportedProtocolVersion; mcpfuzz speaks only that modern version", Evidence: string(m.Error.Data)})
-		return nil
+	m, err := s.discover()
+	if info, modern := s.modernInfo(m, err); modern {
+		return info
 	}
 
 	// Legacy fallback. A server that died on the probe gets a fresh process.
-	probe := "no answer"
-	switch {
-	case err != nil:
-		probe = err.Error()
-	case m.Error != nil:
-		probe = fmt.Sprintf("error %d", m.Error.Code)
-	default:
-		probe = "a result that is not a DiscoverResult"
-	}
-	exited := err == rpc.ErrExited
+	exited, silent := err == rpc.ErrExited, err == rpc.ErrTimeout
 	if !s.c.Alive() {
 		s.close()
 		if err := s.start(); err != nil {
-			s.add(Check{ID: "era", Status: Inconclusive, Detail: "server/discover: " + probe + "; could not restart for initialize: " + err.Error()})
-			return nil
+			return s.notStarted("could not start it a second time: " + err.Error())
 		}
 	}
-	r, ierr := s.initialize()
-	if ierr != nil {
-		s.add(Check{ID: "era", Status: Inconclusive,
-			Detail: fmt.Sprintf("neither era answered: server/discover gave %s, initialize gave %v", probe, ierr)})
+	asked := time.Now()
+	// A server at an address may have used up the time before it answered at all.
+	r, ierr := s.initialize(max(s.opt.StartTimeout-time.Since(s.started), s.probeTime()))
+	if late := s.c.Late(); silent && late != nil {
+		// It was still starting when the probe ran out of time, and answered it after all.
+		if info, modern := s.modernInfo(late, nil); modern {
+			s.close() // initialize may have switched this process to the old protocol
+			return info
+		}
+	}
+	switch {
+	case s.turnedAway("connecting", nil, ierr):
+		s.close()
 		return nil
+	case ierr == rpc.ErrExited:
+		return s.notStarted(s.gone("the program exited before it answered"))
+	case ierr == rpc.ErrTimeout:
+		return s.notStarted(fmt.Sprintf("the program runs, but sent no MCP answer within %.0f s", time.Since(s.started).Seconds()))
+	case ierr != nil:
+		return s.notStarted("it answered neither server/discover nor initialize correctly: " + ierr.Error())
 	}
 	s.era = "legacy"
+	// It was up already and had ignored the probe, so the wait was ours.
+	s.untimed = silent && s.c.Late() == nil && time.Since(asked) < time.Second
 	if exited {
-		s.add(Check{ID: "legacy.discover-probe", Status: Finding,
-			Detail: "server exited when sent server/discover before initialize; it should return an error or ignore it"})
+		s.add(Check{ID: "legacy.discover-probe", Status: Suspicious,
+			Detail: "the server exited when it was sent server/discover before initialize"})
 	}
 	if !slices.Contains(legacyVersions, r.ProtocolVersion) {
 		s.add(Check{ID: "era", Status: Inconclusive, Detail: fmt.Sprintf("initialize chose protocol version %q, which mcpfuzz does not speak", r.ProtocolVersion)})
@@ -100,6 +91,107 @@ func (s *session) detectEra() *serverInfo {
 	return &serverInfo{version: r.ProtocolVersion, tools: r.Capabilities["tools"] != nil, instructions: r.Instructions}
 }
 
+// probeTime is how long server/discover may take. At least half of the time to start is
+// left for initialize, because a legacy server may ignore the probe.
+func (s *session) probeTime() time.Duration { return min(s.opt.Timeout, s.opt.StartTimeout/2) }
+
+func (s *session) discover() (*rpc.Message, error) {
+	m, err := s.c.Call("server/discover", map[string]any{"_meta": meta(modernVersion)}, s.probeTime())
+	s.fresh = false
+	s.answered(err)
+	return m, err
+}
+
+// answered notes how long the server took to give its first answer.
+func (s *session) answered(err error) {
+	if err == nil && s.startup == 0 {
+		s.startup = time.Since(s.started)
+	}
+}
+
+// modernInfo reads the answer to server/discover. modern is false when the answer does
+// not show a modern server; info is nil when it is modern but cannot be scanned.
+func (s *session) modernInfo(m *rpc.Message, err error) (info *serverInfo, modern bool) {
+	if err != nil {
+		return nil, false
+	}
+	if m.Error != nil {
+		if m.Error.Code != -32022 {
+			return nil, false
+		}
+		s.era = "modern"
+		s.add(Check{ID: "era", Status: Inconclusive,
+			Detail: "modern server rejected " + modernVersion + " with UnsupportedProtocolVersion; mcpfuzz speaks only that modern version", Evidence: string(m.Error.Data)})
+		return nil, true
+	}
+	var d struct {
+		ResultType        *string                    `json:"resultType"`
+		SupportedVersions []string                   `json:"supportedVersions"`
+		Capabilities      map[string]json.RawMessage `json:"capabilities"`
+		Instructions      string                     `json:"instructions"`
+	}
+	if json.Unmarshal(m.Result, &d) != nil || d.SupportedVersions == nil {
+		return nil, false
+	}
+	s.era = "modern"
+	if !slices.Contains(d.SupportedVersions, modernVersion) {
+		s.add(Check{ID: "era", Status: Inconclusive,
+			Detail: fmt.Sprintf("modern server does not support %s (supports %s); mcpfuzz speaks only that modern version", modernVersion, strings.Join(d.SupportedVersions, ", "))})
+		return nil, true
+	}
+	var bad []string
+	if d.ResultType == nil || *d.ResultType != "complete" {
+		bad = append(bad, `resultType must be "complete"`)
+	}
+	if d.Capabilities == nil {
+		bad = append(bad, "capabilities is missing")
+	}
+	s.method = listMethod(d.Capabilities)
+	s.judge(Check{ID: "modern.discover"}, bad, "server/discover returned a valid DiscoverResult", string(m.Raw))
+	return &serverInfo{version: modernVersion, tools: d.Capabilities["tools"] != nil, instructions: d.Instructions}, true
+}
+
+// notStarted records that the program never spoke MCP. What it printed is the best clue
+// to why, and is no proof of a bug in an MCP server.
+func (s *session) notStarted(detail string) *serverInfo {
+	running := s.c != nil && s.c.Alive()
+	s.close()
+	c := Check{ID: "start", Status: Inconclusive, Detail: detail, Evidence: crashLine(s.stderr)}
+	if s.t.URL != "" {
+		c = Check{ID: "start.url", Status: Inconclusive, Detail: detail}
+	}
+	if c.Evidence == "" && s.junk > 0 {
+		c.Evidence = "it printed: " + s.junk1
+	}
+	if at := localAddress(s.junk1 + "\n" + s.stderr); running && at != "" && s.t.URL == "" {
+		c = Check{ID: "start.http", Status: Inconclusive, Evidence: c.Evidence,
+			Detail: detail + ". It seems to listen at " + at + " instead. Start it yourself, then run: mcpfuzz " + at}
+	}
+	s.junk = 0
+	s.add(c)
+	return nil
+}
+
+var (
+	localURL  = regexp.MustCompile(`https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?((?:/[\w.~-]+)*)`)
+	localPort = regexp.MustCompile(`(?i)\bport:?\s+(\d{2,5})\b`)
+)
+
+// localAddress finds the address an HTTP server says it listens at, or returns "".
+func localAddress(text string) string {
+	if u := localURL.FindStringSubmatch(text); u != nil {
+		at := strings.NewReplacer("0.0.0.0", "localhost", "[::]", "localhost").Replace(strings.TrimRight(u[0], "."))
+		if u[1] == "" {
+			at += "/mcp"
+		}
+		return at
+	}
+	if p := localPort.FindStringSubmatch(text); p != nil {
+		return "http://localhost:" + p[1] + "/mcp"
+	}
+	return ""
+}
+
 type initResult struct {
 	ProtocolVersion string                     `json:"protocolVersion"`
 	Capabilities    map[string]json.RawMessage `json:"capabilities"`
@@ -110,14 +202,19 @@ type initResult struct {
 }
 
 // initialize runs the legacy handshake on the current process.
-func (s *session) initialize() (*initResult, error) {
+func (s *session) initialize(timeout time.Duration) (*initResult, error) {
 	m, err := s.c.Call("initialize", map[string]any{
 		"protocolVersion": legacyVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "mcpfuzz", "version": Version},
-	}, s.opt.Timeout)
+	}, timeout)
+	s.fresh = false
+	s.answered(err)
 	if err != nil {
 		return nil, err
+	}
+	if code := m.HTTPStatus; code == 401 || code == 403 || code == 429 {
+		return nil, &rpc.NoRPCError{Status: code, Body: string(m.Raw)}
 	}
 	if m.Error != nil {
 		return nil, fmt.Errorf("error %d: %s", m.Error.Code, m.Error.Message)
@@ -139,11 +236,9 @@ func (s *session) judge(c Check, bad []string, ok, evidence string) {
 	s.add(c)
 }
 
-// conformance runs the checks specific to the detected era. It returns whether
-// the server offers tools; without them no tool check can pass.
-func (s *session) conformance(info *serverInfo) bool {
+// conformance runs the checks specific to the detected era, apart from missingMeta.
+func (s *session) conformance() {
 	if s.era == "modern" {
-		s.missingMeta()
 		s.unsupportedVersion()
 	} else {
 		m, err := s.call("ping", nil)
@@ -159,11 +254,6 @@ func (s *session) conformance(info *serverInfo) bool {
 	}
 	s.wantError(Check{ID: "unknown-method"}, "an unknown method", "mcpfuzz/no-such-method", s.withMeta(nil), -32601)
 	s.httpChecks()
-	if !info.tools {
-		s.add(Check{ID: "tools.list", Status: Inconclusive, Detail: "the server does not advertise the tools capability, so no tool check can run"})
-		return false
-	}
-	return true
 }
 
 // withMeta adds the era's per-request fields to params.
@@ -177,58 +267,57 @@ func (s *session) withMeta(params map[string]any) map[string]any {
 	return params
 }
 
-// missingMeta: a modern request without a required _meta field is malformed and
-// must be rejected with -32602.
+// missingMeta: a modern request without a required _meta field is malformed and must be
+// rejected with -32602. It runs after every other check: a server that also supports
+// older clients may take such a request for one of theirs, which is right, and may serve
+// the whole connection as an old one from then on.
 func (s *session) missingMeta() {
 	noCaps := meta(modernVersion)
 	delete(noCaps, "io.modelcontextprotocol/clientCapabilities")
 	noVersion := meta(modernVersion)
 	delete(noVersion, "io.modelcontextprotocol/protocolVersion")
-	first := len(s.checks)
 	for _, p := range []struct {
 		what   string
 		params map[string]any
 	}{
-		{"tools/list with no _meta", map[string]any{}},
-		{"tools/list without clientCapabilities", map[string]any{"_meta": noCaps}},
-		{"tools/list without protocolVersion", map[string]any{"_meta": noVersion}},
+		{s.method + " without clientCapabilities", map[string]any{"_meta": noCaps}},
+		{s.method + " without protocolVersion", map[string]any{"_meta": noVersion}},
+		{s.method + " with no _meta", map[string]any{}},
 	} {
-		// A dual-era server may switch the whole connection to legacy on such a
-		// request, so each probe gets its own process and never taints later checks.
-		s.close()
-		s.wantError(Check{ID: "modern.missing-meta"}, p.what, "tools/list", p.params, -32602)
-	}
-	s.close()
-	found := s.checks[first:]
-	if !slices.ContainsFunc(found, func(c Check) bool { return c.Status == Finding }) || !s.alsoLegacy() {
-		return
-	}
-	// Serving these as legacy requests is a defensible choice for a dual-era
-	// server, so it is for a human to judge, not a confirmed bug.
-	for i := range found {
-		if found[i].Status == Finding {
-			found[i].Status = Suspicious
-			found[i].Detail += " (server also answers legacy initialize, so it may be serving this as a legacy request)"
+		c := Check{ID: "modern.missing-meta"}
+		before := len(s.checks)
+		if s.wantError(c, p.what, s.method, p.params, -32602) != nil || s.checks[before].Status != Finding {
+			continue
+		}
+		if s.alsoLegacy() {
+			s.checks = s.checks[:before]
+			s.judge(c, nil, p.what+": answered as a request from an older client, which the server also supports", "")
+			return
 		}
 	}
 }
 
-// alsoLegacy reports whether the server completes a legacy initialize on a fresh process.
+// alsoLegacy reports whether the server completes a legacy initialize, in the current
+// process or else in a new one.
 func (s *session) alsoLegacy() bool {
-	s.close()
 	defer s.close()
-	if s.ensure() != nil {
-		return false
+	for range 2 {
+		if s.ensure() != nil {
+			return false
+		}
+		if _, err := s.initialize(s.deadline()); err == nil {
+			return true
+		}
+		s.close()
 	}
-	_, err := s.initialize()
-	return err == nil
+	return false
 }
 
 // unsupportedVersion: an unknown version must get UnsupportedProtocolVersionError
 // (-32022) listing the supported versions.
 func (s *session) unsupportedVersion() {
 	old := meta("1900-01-01")
-	m := s.wantError(Check{ID: "modern.unsupported-version"}, "tools/list with protocol version 1900-01-01", "tools/list", map[string]any{"_meta": old}, -32022)
+	m := s.wantError(Check{ID: "modern.unsupported-version"}, s.method+" with protocol version 1900-01-01", s.method, map[string]any{"_meta": old}, -32022)
 	if m == nil {
 		return
 	}
@@ -242,7 +331,8 @@ func (s *session) unsupportedVersion() {
 }
 
 // wantError sends a request that must be refused with code. It records a check
-// and returns the response when the code matched.
+// and returns the response when it was refused that way. A refusal with another code is
+// SUSPICIOUS: the request was not served, and the code is often the choice of an SDK.
 func (s *session) wantError(c Check, what, method string, params map[string]any, code int) *rpc.Message {
 	return s.wantErrorWith(c, what, method, params, code, nil)
 }
@@ -270,7 +360,12 @@ func (s *session) wantErrorWith(c Check, what, method string, params map[string]
 	case m.Error == nil:
 		s.judge(c, []string{fmt.Sprintf("%s: accepted, want error %d", what, code)}, "", string(m.Raw))
 	case m.Error.Code != code:
-		s.judge(c, []string{fmt.Sprintf("%s: error %d, want %d", what, m.Error.Code, code)}, "", string(m.Raw))
+		s.judge(c, []string{fmt.Sprintf("%s: refused, but with error %d instead of %d", what, m.Error.Code, code)}, "", string(m.Raw))
+		if c.ID != "modern.unsupported-version" { // clients act on that one
+			last := &s.checks[len(s.checks)-1]
+			last.Status = Suspicious
+			last.Detail += ". If your SDK answers this for you, there is nothing to change"
+		}
 	case status != 0 && m.HTTPStatus != status:
 		s.judge(c, []string{fmt.Sprintf("%s: error %d came with HTTP %d, want %d", what, code, m.HTTPStatus, status)}, "", string(m.Raw))
 		return m

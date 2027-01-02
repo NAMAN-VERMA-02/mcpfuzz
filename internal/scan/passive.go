@@ -8,17 +8,29 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
+	"unicode/utf8"
+
+	"github.com/NAMAN-VERMA-02/mcpfuzz/internal/rpc"
 )
 
 type tool struct {
-	Name        string          `json:"name"`
-	InputSchema json.RawMessage `json:"inputSchema"`
-	Annotations json.RawMessage `json:"annotations"`
-	raw         json.RawMessage
+	Name         string          `json:"name"`
+	Title        string          `json:"title"`
+	InputSchema  json.RawMessage `json:"inputSchema"`
+	OutputSchema json.RawMessage `json:"outputSchema"`
+	Annotations  json.RawMessage `json:"annotations"`
+	raw          json.RawMessage
 }
 
-const maxPages = 100
+// Bounds on what one server can make the scanner read and keep.
+const (
+	maxPages     = 100
+	maxTools     = 1000
+	maxListBytes = 16 << 20
+	maxListTime  = time.Minute
+)
 
 // listTools reads every page of tools/list.
 func (s *session) listTools() []tool {
@@ -26,10 +38,10 @@ func (s *session) listTools() []tool {
 	seen := map[string]bool{}
 	var bad []string
 	var cursor *string // nil until a page returns one; "" is a valid cursor
-	pages := 0
+	pages, size, started := 0, 0, time.Now()
 	for {
-		if pages == maxPages {
-			s.add(Check{ID: "tools.list", Status: Inconclusive, Detail: fmt.Sprintf("stopped after %d pages", maxPages)})
+		if pages == maxPages || time.Since(started) > maxListTime {
+			s.add(Check{ID: "tools.too-many", Status: Inconclusive, Detail: fmt.Sprintf("stopped after %d pages and %.0f s", pages, time.Since(started).Seconds())})
 			return all
 		}
 		pages++
@@ -38,12 +50,18 @@ func (s *session) listTools() []tool {
 			params["cursor"] = *cursor
 		}
 		what := fmt.Sprintf("tools/list page %d", pages)
+		s.loading = pages == 1 // some servers connect to what is behind them only now
 		m, err := s.call("tools/list", params)
-		if !s.transport(Check{ID: "tools.list"}, what, m, err) {
+		s.loading = false
+		id := "tools.answer" // it crashed, hung or refused
+		if err == rpc.ErrMalformed || err == rpc.ErrWrongID || err == rpc.ErrTooLarge {
+			id = "tools.list" // it answered, but not with a usable list
+		}
+		if !s.transport(Check{ID: id}, what, m, err) {
 			return all
 		}
 		if m.Error != nil {
-			s.judge(Check{ID: "tools.list"}, []string{fmt.Sprintf("%s: error %d", what, m.Error.Code)}, "", string(m.Raw))
+			s.judge(Check{ID: "tools.answer"}, []string{fmt.Sprintf("%s: error %d", what, m.Error.Code)}, "", string(m.Raw))
 			return all
 		}
 		var r struct {
@@ -77,6 +95,11 @@ func (s *session) listTools() []tool {
 			t.raw = raw
 			all = append(all, t)
 		}
+		if size += len(m.Raw); len(all) > maxTools || size > maxListBytes {
+			all = all[:min(len(all), maxTools)]
+			s.add(Check{ID: "tools.too-many", Status: Inconclusive, Detail: fmt.Sprintf("the tool list is too long, so only the first %d tools were checked", len(all))})
+			return all
+		}
 		if r.NextCursor == nil {
 			break
 		}
@@ -88,12 +111,17 @@ func (s *session) listTools() []tool {
 		cursor = r.NextCursor
 	}
 	if len(all) == 0 && len(bad) == 0 {
-		// A server whose tools failed to register looks the same.
-		s.add(Check{ID: "tools.list", Status: Inconclusive, Detail: "the server offers no tools, so no tool check can run"})
+		s.noTools("the tool list is empty")
 		return all
 	}
 	s.judge(Check{ID: "tools.list"}, bad, fmt.Sprintf("%d tools over %d page(s)", len(all), pages), "")
 	return all
+}
+
+// noTools notes that there was nothing to check. That is legal, so it is no failure, but
+// a server whose tools failed to register looks the same.
+func (s *session) noTools(why string) {
+	s.add(Check{ID: "tools.none", Status: Suspicious, Detail: why})
 }
 
 // wholeNonNegative reports whether raw is a JSON number with no fraction, 0 or
@@ -110,8 +138,15 @@ func (s *session) analyze(tools []tool, instructions string) []ToolInfo {
 		s.add(Check{ID: "prompt-injection", Status: Suspicious, Tool: "(server instructions)", Detail: why.reason, Evidence: why.text})
 	}
 	infos := []ToolInfo{}
+	count := map[string]int{}
 	for _, t := range tools {
-		info := ToolInfo{Name: clean(t.Name, 80), ClaimedAnnotations: t.Annotations}
+		if count[t.Name]++; count[t.Name] == 2 {
+			s.add(Check{ID: "tools.duplicate", Status: Suspicious, Tool: t.Name, Detail: "this name is in the tool list more than once"})
+		}
+		info := ToolInfo{Name: clean(s.hide(t.Name), 80), ClaimedAnnotations: printable(json.RawMessage(s.hide(string(t.Annotations))))}
+		if info.ClaimedAnnotations != nil && !json.Valid(info.ClaimedAnnotations) { // the secret was a number
+			info.ClaimedAnnotations = nil
+		}
 
 		var bad []string
 		var schema map[string]any
@@ -133,7 +168,7 @@ func (s *session) analyze(tools []tool, instructions string) []ToolInfo {
 		props, _ := params(t.InputSchema)
 		for _, name := range sortedKeys(props) {
 			if kind := risky(name, props[name]); kind != "" {
-				info.RiskyParams = append(info.RiskyParams, clean(name, 80)+" ("+kind+")")
+				info.RiskyParams = append(info.RiskyParams, clean(s.hide(name), 80)+" ("+kind+")")
 			}
 		}
 		infos = append(infos, info)
@@ -166,12 +201,61 @@ func injection(texts []string) []reason {
 				out = append(out, reason{r.why, around(t, loc[0], loc[1])})
 			}
 		}
-		if i := strings.IndexFunc(t, func(r rune) bool { return unicode.Is(unicode.Cf, r) }); i >= 0 && !seen["hidden"] {
+		if i := hidden(t); i >= 0 && !seen["hidden"] {
 			seen["hidden"] = true
-			out = append(out, reason{"contains invisible format characters (zero-width, bidi or tag characters) that can hide text from a human reviewer", around(t, i, i+1)})
+			out = append(out, reason{"contains invisible characters that can hide text from a human reviewer", around(t, i, i+1)})
 		}
 	}
 	return out
+}
+
+// subdivisionFlags are the tags that turn a black flag into England's, Scotland's or Wales's.
+var subdivisionFlags = []string{
+	"\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F",
+	"\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F",
+	"\U000E0067\U000E0062\U000E0077\U000E006C\U000E0073\U000E007F",
+}
+
+// hidden returns where s first has an invisible character that writing does not need, or
+// -1. What writing needs: a joiner in an emoji or in a script such as Hindi or Persian, a
+// variation selector after an emoji or a Chinese character, a direction mark at the edge
+// of a Hebrew or Arabic word, and the tags of three flags. Everywhere else, and in a row,
+// such characters can carry any text.
+//
+// shortcut: one mark per word or emoji still gets through, which is room for a few bits.
+func hidden(s string) int {
+	selector := func(r rune) bool { return r >= 0xFE00 && r <= 0xFE0F || r >= 0xE0100 && r <= 0xE01EF }
+	rightToLeft := strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Hebrew, unicode.Arabic) })
+	var prev rune
+	flagEnd := 0
+	for i, r := range s {
+		rest := s[min(len(s), i+utf8.RuneLen(r)):]
+		next, _ := utf8.DecodeRuneInString(rest)
+		for _, tags := range subdivisionFlags {
+			if r == 0x1F3F4 && strings.HasPrefix(rest, tags) {
+				flagEnd = len(s) - len(rest) + len(tags)
+			}
+		}
+		// A sign that is no letter of a script, such as an emoji. The i in a circle is a letter.
+		sign := prev > unicode.MaxASCII && !unicode.IsSpace(prev) && !unicode.Is(unicode.Cf, prev) &&
+			(!unicode.IsLetter(prev) || unicode.Is(unicode.Common, prev))
+		needed := i < flagEnd
+		switch {
+		case r == 0xFE0E || r == 0xFE0F:
+			needed = sign && !selector(prev) || strings.ContainsRune("0123456789#*", prev) || unicode.Is(unicode.Han, prev)
+		case selector(r):
+			needed = unicode.Is(unicode.Han, prev)
+		case r == 0x200C || r == 0x200D:
+			needed = sign || unicode.IsLetter(prev) && !unicode.In(prev, unicode.Latin, unicode.Greek, unicode.Cyrillic, unicode.Hebrew, unicode.Han)
+		case r == 0x200E || r == 0x200F || r == 0x061C:
+			needed = rightToLeft && !unicode.Is(unicode.Cf, prev) && !(unicode.IsLetter(prev) && unicode.IsLetter(next))
+		}
+		if !needed && (unicode.Is(unicode.Cf, r) || selector(r)) {
+			return i
+		}
+		prev = r
+	}
+	return -1
 }
 
 func around(s string, i, j int) string {

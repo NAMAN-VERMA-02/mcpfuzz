@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: The tag must match the version in the code
+        run: test "$GITHUB_REF_NAME" = "v$(go run ./cmd/mcpfuzz --version | cut -d' ' -f2)"
       - name: Build
         run: |
           set -eu
@@ -29,6 +31,7 @@ jobs:
             cp LICENSE README.md "$name/"
             if [ "$os" = windows ]; then zip -qr "dist/$name.zip" "$name"; else tar -czf "dist/$name.tar.gz" "$name"; fi
           done
+          bash scripts/npm-pack.sh && rm -r dist/npm # attached here; publishing to npm is a manual step
           (cd dist && sha256sum * > checksums.txt)
       - name: Publish
         env:

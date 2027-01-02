@@ -47,12 +47,14 @@ type Message struct {
 	Error   *Error          `json:"error,omitempty"`
 	Raw     []byte          `json:"-"`
 
-	HTTPStatus int `json:"-"` // 0 over stdio
+	HTTPStatus int  `json:"-"` // 0 over stdio
+	Batched    bool `json:"-"` // it came inside an array
 }
 
 // Client is one running server process.
 type Client struct {
 	cmd     *exec.Cmd
+	tree    *tree // the process and everything it starts
 	stdin   io.WriteCloser
 	msgs    chan *Message
 	done    chan struct{} // closed when stdout ends
@@ -62,11 +64,12 @@ type Client struct {
 	cleanup func()
 	nextID  int
 	stale   map[string]bool // ids whose answers no longer matter
+	late    *Message        // the last of those answers
 
-	mu        sync.Mutex
-	closed    bool
-	junk      int    // lines on stdout that were not JSON
-	junkFirst string // the first of them
+	mu       sync.Mutex
+	closed   bool
+	junk     int    // lines on stdout that were not JSON
+	junkText string // the first of them, up to 2 KB
 }
 
 var (
@@ -80,7 +83,6 @@ func Start(argv []string, cleanup func()) (*Client, error) {
 		return nil, errors.New("empty server command")
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	setGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second // a grandchild holding stderr must not block Wait
 	c := &Client{cmd: cmd, msgs: make(chan *Message, 64), done: make(chan struct{}), quit: make(chan struct{}),
 		stderr: &tail{max: 8 << 10}, cleanup: cleanup, stale: map[string]bool{}}
@@ -93,7 +95,7 @@ func Start(argv []string, cleanup func()) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	if c.tree, err = startTree(cmd); err != nil {
 		return nil, err
 	}
 	liveMu.Lock()
@@ -133,8 +135,8 @@ func looksLikeJSONRPC(obj map[string]json.RawMessage) bool {
 // noteJunk counts one stdout line that is not a JSON-RPC message.
 func (c *Client) noteJunk(line []byte) {
 	c.mu.Lock()
-	if c.junk == 0 {
-		c.junkFirst = string(line)
+	if len(c.junkText) < 2000 {
+		c.junkText += string(line[:min(len(line), 2000)])
 	}
 	c.junk++
 	c.mu.Unlock()
@@ -148,29 +150,36 @@ func (c *Client) read(r io.Reader) {
 		if err != nil {
 			c.readErr = err
 			if err == ErrTooLarge {
-				c.kill()
+				c.tree.kill()
 			}
 			return
 		}
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(line, &obj); err != nil || !looksLikeJSONRPC(obj) {
-			c.noteJunk(line)
-			continue
-		}
-		m := &Message{Raw: line}
-		if err := json.Unmarshal(line, m); err != nil {
-			c.noteJunk(line)
-			continue
-		}
-		select {
-		case c.msgs <- m:
-		case <-c.quit:
-			return
+		for _, raw := range split(line) {
+			var obj map[string]json.RawMessage
+			m := &Message{Raw: raw, Batched: len(raw) != len(line)}
+			if json.Unmarshal(raw, &obj) != nil || !looksLikeJSONRPC(obj) || json.Unmarshal(raw, m) != nil {
+				c.noteJunk(raw)
+				continue
+			}
+			select {
+			case c.msgs <- m:
+			case <-c.quit:
+				return
+			}
 		}
 	}
+}
+
+// split returns the messages in a line or body. 2025-03-26 allows several in one array.
+func split(raw []byte) []json.RawMessage {
+	var batch []json.RawMessage
+	if json.Unmarshal(raw, &batch) != nil || len(batch) == 0 {
+		return []json.RawMessage{raw}
+	}
+	return batch
 }
 
 func readLine(r *bufio.Reader, max int) ([]byte, error) {
@@ -230,7 +239,11 @@ func (c *Client) Call(method string, params any, timeout time.Duration) (*Messag
 			continue
 		}
 		got := string(m.ID)
+		if f, err := strconv.ParseFloat(got, 64); err == nil {
+			got = strconv.FormatFloat(f, 'f', -1, 64) // 1.0 is 1 in JSON
+		}
 		if c.stale[got] {
+			c.late = m
 			continue
 		}
 		if got != want {
@@ -275,14 +288,26 @@ func (c *Client) SendRaw(line []byte, timeout time.Duration) (*Message, error) {
 // Ignore drops any later response that carries this raw id.
 func (c *Client) Ignore(rawID string) { c.stale[rawID] = true }
 
-// answerServer refuses requests from the server; the scanner offers no client features.
+// Late returns the last answer that came after its call had timed out, or nil.
+func (c *Client) Late() *Message { return c.late }
+
 func (c *Client) answerServer(m *Message) {
-	if len(m.ID) == 0 {
-		return
+	if len(m.ID) > 0 {
+		_ = c.write(serverAnswer(m), time.Second)
 	}
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID,
-		"error": map[string]any{"code": -32601, "message": "mcpfuzz offers no client features"}})
-	_ = c.write(body, time.Second)
+}
+
+// serverAnswer answers a request from the server. Every client must answer ping; the
+// scanner offers no other client feature.
+func serverAnswer(m *Message) []byte {
+	answer := map[string]any{"jsonrpc": "2.0", "id": m.ID}
+	if m.Method == "ping" {
+		answer["result"] = map[string]any{}
+	} else {
+		answer["error"] = map[string]any{"code": -32601, "message": "mcpfuzz offers no client features"}
+	}
+	body, _ := json.Marshal(answer)
+	return body
 }
 
 func (c *Client) next(deadline time.Time) (*Message, error) {
@@ -322,7 +347,7 @@ func (c *Client) write(body []byte, timeout time.Duration) error {
 		}
 		return nil
 	case <-time.After(timeout):
-		c.kill() // a server that stops reading stdin would block us forever
+		c.tree.kill() // a server that stops reading stdin would block us forever
 		return ErrTimeout
 	}
 }
@@ -341,7 +366,7 @@ func (c *Client) Alive() bool {
 func (c *Client) Junk() (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.junk, c.junkFirst
+	return c.junk, c.junkText
 }
 
 // Stderr returns the tail of what the server wrote to stderr.
@@ -353,12 +378,6 @@ func (c *Client) ExitStatus() string {
 		return "unknown"
 	}
 	return c.cmd.ProcessState.String()
-}
-
-func (c *Client) kill() {
-	if c.cmd.Process != nil {
-		killTree(c.cmd.Process)
-	}
 }
 
 // Close ends the server: EOF on stdin first, then the whole process tree is killed.
@@ -376,8 +395,9 @@ func (c *Client) Close() {
 	case <-c.done:
 	case <-time.After(time.Second):
 	}
-	c.kill()
+	c.tree.kill()
 	_ = c.cmd.Wait()
+	c.tree.close()
 	if c.cleanup != nil {
 		c.cleanup()
 	}
