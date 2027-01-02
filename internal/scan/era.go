@@ -49,7 +49,8 @@ func (s *session) detectEra() *serverInfo {
 		}
 	}
 	asked := time.Now()
-	r, ierr := s.initialize(max(s.opt.StartTimeout-time.Since(s.started), s.opt.Timeout))
+	// A server at an address may have used up the time before it answered at all.
+	r, ierr := s.initialize(max(s.opt.StartTimeout-time.Since(s.started), s.probeTime()))
 	if late := s.c.Late(); silent && late != nil {
 		// It was still starting when the probe ran out of time, and answered it after all.
 		if info, modern := s.modernInfo(late, nil); modern {
@@ -90,8 +91,13 @@ func (s *session) detectEra() *serverInfo {
 	return &serverInfo{version: r.ProtocolVersion, tools: r.Capabilities["tools"] != nil, instructions: r.Instructions}
 }
 
+// probeTime is how long server/discover may take. At least half of the time to start is
+// left for initialize, because a legacy server may ignore the probe.
+func (s *session) probeTime() time.Duration { return min(s.opt.Timeout, s.opt.StartTimeout/2) }
+
 func (s *session) discover() (*rpc.Message, error) {
-	m, err := s.c.Call("server/discover", map[string]any{"_meta": meta(modernVersion)}, s.deadline())
+	m, err := s.c.Call("server/discover", map[string]any{"_meta": meta(modernVersion)}, s.probeTime())
+	s.fresh = false
 	s.answered(err)
 	return m, err
 }

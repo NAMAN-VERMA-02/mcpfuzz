@@ -590,8 +590,9 @@ func TestHTTPServerStartedOverStdio(t *testing.T) {
 // --start-timeout is the whole time a start may take, the first probe included.
 func TestStartTimeoutIsTheWholeWait(t *testing.T) {
 	began := time.Now()
-	run(t, fakeServer(t, "silent"), Options{Timeout: 2 * time.Second, StartTimeout: 3 * time.Second})
-	if took := time.Since(began); took > 4500*time.Millisecond {
+	run(t, fakeServer(t, "silent"), Options{Timeout: 5 * time.Second, StartTimeout: 2 * time.Second})
+	// With -race the fake server sleeps for a second before it exits.
+	if took := time.Since(began); took > 4*time.Second {
 		t.Errorf("took %s", took)
 	}
 }

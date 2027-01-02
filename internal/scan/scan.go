@@ -105,7 +105,8 @@ type Options struct {
 	AllowTools []string
 	Timeout    time.Duration // per call
 	// StartTimeout is how long the server may take to give its first answer. npx, uvx
-	// and go run may download or compile first. Zero means DefaultStartTimeout.
+	// and go run may download or compile first. Zero means DefaultStartTimeout, or Timeout
+	// if that is longer.
 	StartTimeout time.Duration
 	// WaitForURL is how long to wait for a server at an address to come up. Zero means it
 	// must be there already.
@@ -153,7 +154,7 @@ func Run(t Target, opt Options) (*Report, error) {
 		opt.Timeout = 10 * time.Second
 	}
 	if opt.StartTimeout <= 0 {
-		opt.StartTimeout = DefaultStartTimeout
+		opt.StartTimeout = max(DefaultStartTimeout, opt.Timeout)
 	}
 	if opt.Progress == nil {
 		opt.Progress = func(string) {}

@@ -36,8 +36,9 @@ Put flags before the command:
   --html <file>            also write the report as a web page
   --json <file>            also write the report as JSON; - prints only the JSON
   --start-timeout <time>   how long the server may take to start, and to list its
-                           tools the first time (default 30s). With an address: wait
-                           this long for the server to come up
+                           tools the first time (default 30s, or --timeout if that
+                           is longer). With an address: wait this long for the
+                           server to come up
   --timeout <time>         how long every other answer may take (default 10s)
   --image <image>          run the command inside this local Docker image, isolated
   --run-on-host            do not ask before running a server mcpfuzz found itself
@@ -144,7 +145,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	} else if len(tools) > 0 || *root != "" {
 		return fail("--allow-tools and --allowed-root only apply with --active")
 	}
-	var wait time.Duration // for an address, only who asks for it has to wait
+	var wait time.Duration // zero unless the flag is there: only who asks waits for an address
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "start-timeout" {
 			wait = *startTimeout
@@ -217,7 +218,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	progress, done := progressLine(stderr)
 	rep, err := scan.Run(target, scan.Options{Active: *active, AllowTools: tools, Timeout: *timeout,
-		StartTimeout: *startTimeout, WaitForURL: wait, Progress: progress})
+		StartTimeout: wait, WaitForURL: wait, Progress: progress})
 	done()
 	if err != nil {
 		return fail(err.Error())
