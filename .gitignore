@@ -1,6 +1,7 @@
 # Binaries and build output
 /mcpfuzz
 /bin/
+/dist/
 *.exe
 *.test
 *.out
