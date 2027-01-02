@@ -3,6 +3,9 @@ package scan
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"slices"
 	"time"
 
 	"github.com/NAMAN-VERMA-02/mcpfuzz/internal/rpc"
@@ -14,14 +17,15 @@ type conn interface {
 	Notify(method string, params any) error
 	SendRaw(line []byte, timeout time.Duration) (*rpc.Message, error)
 	Ignore(rawID string)
+	Late() *rpc.Message
 	Alive() bool
 	Junk() (int, string)
 	Stderr() string
 	Close()
 }
 
-// foreignOrigin is a site no local MCP server has a reason to trust.
-const foreignOrigin = "http://mcpfuzz-foreign-site.example"
+// foreignHost is a site no local MCP server has a reason to trust.
+const foreignHost = "mcpfuzz-foreign-site.example"
 
 // httpStatus is the status 2026-07-28 requires next to an error code.
 var httpStatus = map[int]int{-32601: 404, -32022: 400, -32020: 400}
@@ -40,11 +44,11 @@ func (s *session) httpChecks() {
 		id, what string
 		headers  map[string]string
 	}{
-		{"http.header-mismatch", "tools/list sent with the header Mcp-Method: tools/call", map[string]string{"Mcp-Method": "tools/call"}},
+		{"http.header-mismatch", s.method + " sent with the header Mcp-Method: tools/call", map[string]string{"Mcp-Method": "tools/call"}},
 		{"http.header-mismatch", "a 2026-07-28 body sent with the header MCP-Protocol-Version: 2025-11-25", map[string]string{"MCP-Protocol-Version": "2025-11-25"}},
-		{"http.missing-header", "tools/list without the Mcp-Method header", map[string]string{"Mcp-Method": ""}},
+		{"http.missing-header", s.method + " without the Mcp-Method header", map[string]string{"Mcp-Method": ""}},
 	} {
-		s.wantErrorWith(Check{ID: p.id}, p.what, "tools/list", s.withMeta(nil), -32020, p.headers)
+		s.wantErrorWith(Check{ID: p.id}, p.what, s.method, s.withMeta(nil), -32020, p.headers)
 	}
 }
 
@@ -52,27 +56,25 @@ func (s *session) httpChecks() {
 // address. A server that answers it can be driven by any site the user has open.
 func (s *session) origin() {
 	c := Check{ID: "http.origin"}
-	const what = "a request with a foreign Origin header"
-	if err := s.ensure(); err != nil {
-		c.Status, c.Detail = Inconclusive, what+": "+err.Error()
+	const what = "a request from a foreign web page"
+	page := map[string]string{"Origin": "http://" + foreignHost, "Host": foreignHost}
+	status, ok := s.originStatus(c, what, page)
+	if !ok {
+		return
+	}
+	if status < 400 && !private(s.t.URL) {
+		c.Status, c.Detail = Suspicious, fmt.Sprintf("%s: answered with HTTP %d. That is fine for a public server meant for every site; otherwise the spec asks for 403", what, status)
 		s.add(c)
 		return
 	}
-	method := "ping"
-	if s.era == "modern" {
-		method = "server/discover"
-	}
-	m, err := s.c.(*rpc.HTTPClient).CallWith(method, s.withMeta(nil), map[string]string{"Origin": foreignOrigin}, s.opt.Timeout)
-	var status int
-	var noRPC *rpc.NoRPCError
-	switch {
-	case errors.As(err, &noRPC):
-		status = noRPC.Status
-	case err != nil && m == nil:
-		s.transport(c, what, m, err)
+	if status < 400 {
+		s.judge(c, []string{fmt.Sprintf("%s: answered with HTTP %d, want 403. The page can reach this server through DNS rebinding", what, status)}, "", "Host: "+foreignHost+", Origin: http://"+foreignHost)
 		return
-	default:
-		status = m.HTTPStatus
+	}
+	// Something refused it. Was that the Origin check the spec asks for?
+	delete(page, "Host")
+	if status, ok = s.originStatus(c, what, page); !ok {
+		return
 	}
 	switch {
 	case status == 403:
@@ -81,6 +83,51 @@ func (s *session) origin() {
 		c.Status, c.Detail = Suspicious, fmt.Sprintf("%s: refused with HTTP %d, the spec asks for 403", what, status)
 		s.add(c)
 	default:
-		s.judge(c, []string{fmt.Sprintf("%s: answered with HTTP %d, want 403. A web page can reach this server through DNS rebinding", what, status)}, "", "Origin: "+foreignOrigin)
+		c.Status, c.Detail = Suspicious, "the server checks the Host header, which stops DNS rebinding, but not the Origin header, which the spec asks for"
+		s.add(c)
 	}
+}
+
+// private reports whether the server can be reached only from this machine or network.
+func private(target string) bool {
+	u, err := url.Parse(target)
+	if err != nil {
+		return false
+	}
+	ips, _ := net.LookupIP(u.Hostname())
+	return slices.ContainsFunc(ips, func(ip net.IP) bool {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast()
+	})
+}
+
+// originStatus returns the HTTP status of an ordinary request with these headers. It
+// records why when there is none.
+func (s *session) originStatus(c Check, what string, headers map[string]string) (int, bool) {
+	if err := s.ensure(); err != nil {
+		c.Status, c.Detail = Inconclusive, what+": "+err.Error()
+		s.add(c)
+		return 0, false
+	}
+	method := "ping"
+	if s.era == "modern" {
+		method = "server/discover"
+	}
+	m, err := s.c.(*rpc.HTTPClient).CallWith(method, s.withMeta(nil), headers, s.opt.Timeout)
+	if code := status(m, err); code != 0 {
+		return code, true
+	}
+	s.transport(c, what, m, err)
+	return 0, false
+}
+
+// status is the HTTP status of an answer, or 0 when there was none.
+func status(m *rpc.Message, err error) int {
+	var noRPC *rpc.NoRPCError
+	if errors.As(err, &noRPC) {
+		return noRPC.Status
+	}
+	if m == nil {
+		return 0
+	}
+	return m.HTTPStatus
 }

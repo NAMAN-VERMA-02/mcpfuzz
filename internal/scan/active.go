@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -47,6 +48,7 @@ func (s *session) active(tools []tool) {
 			s.add(Check{ID: "active.allowlist", Status: Inconclusive, Tool: name, Detail: "allow-listed tool is not offered by the server, so it was not probed"})
 			continue
 		}
+		s.opt.Progress("attacking " + clean(name, 80))
 		s.probeTool(t, sb, nonce)
 	}
 	s.unknownTool(nonce)
@@ -74,9 +76,18 @@ func (s *session) probeTool(t tool, sb *Sandbox, nonce string) {
 		}
 	}
 
+	// A tool may refuse a call because of another argument. Then no payload reached its
+	// code, and nothing was learned about it.
+	harmlessRefused := false
+	if len(strParams) > 0 {
+		m, ok := s.toolCall("active.robustness", t.Name, "", "harmless arguments", base)
+		harmlessRefused = ok && m.Error != nil
+	}
+	reached := func(p string, m *rpc.Message) bool { return !blocked(m, p, props, harmlessRefused) }
+
 	for _, p := range strParams {
-		s.traversal(t.Name, p, base, sb)
-		s.shell(t.Name, p, base, sb, nonce)
+		s.traversal(t.Name, p, base, sb, reached)
+		s.shell(t.Name, p, base, sb, nonce, reached)
 		if _, ok := s.toolCall("active.oversized", t.Name, p, "a 512 KiB string", with(base, p, strings.Repeat("A", oversized))); ok {
 			s.add(Check{ID: "active.oversized", Status: Pass, Tool: t.Name, Param: p, Detail: "answered a 512 KiB argument"})
 		}
@@ -95,15 +106,16 @@ func (s *session) probeTool(t tool, sb *Sandbox, nonce string) {
 
 // traversal is confirmed only when the canary's random contents, which sit
 // outside the allowed root, come back in the tool's response.
-func (s *session) traversal(name, p string, base map[string]any, sb *Sandbox) {
+func (s *session) traversal(name, p string, base map[string]any, sb *Sandbox, reached func(string, *rpc.Message) bool) {
 	c := Check{ID: "active.path-traversal", Tool: name, Param: p}
-	missed := 0
+	missed, hit := 0, false
 	for _, payload := range traversalPayloads(sb) {
 		m, ok := s.toolCall("active.robustness", name, p, fmt.Sprintf("traversal payload %q", payload), with(base, p, payload))
 		if !ok {
 			missed++
 			continue
 		}
+		hit = hit || reached(p, m)
 		if canaryInResponse(m, sb.CanaryValue) {
 			c.Status, c.Evidence = Finding, "payload "+payload
 			c.Detail = "the contents of a canary file outside --allowed-root appeared in the tool's output"
@@ -113,6 +125,8 @@ func (s *session) traversal(name, p string, base map[string]any, sb *Sandbox) {
 	}
 	if missed > 0 {
 		c.Status, c.Detail = Inconclusive, fmt.Sprintf("%d traversal payload(s) got no usable response, so the canary could not be looked for", missed)
+	} else if !hit {
+		c.Status, c.Detail = Inconclusive, notReached
 	} else {
 		c.Status, c.Detail = Pass, "no traversal payload brought back the canary"
 	}
@@ -188,16 +202,18 @@ func traversalPayloads(sb *Sandbox) []string {
 }
 
 // shell is confirmed only when an injected command creates its marker file.
-func (s *session) shell(name, p string, base map[string]any, sb *Sandbox, nonce string) {
+func (s *session) shell(name, p string, base map[string]any, sb *Sandbox, nonce string, reached func(string, *rpc.Message) bool) {
 	c := Check{ID: "active.shell-injection", Tool: name, Param: p}
 	payloads := map[string]string{} // marker file -> payload
-	missed := 0
+	missed, hit := 0, false
 	for i, tmpl := range shellTemplates {
 		file := fmt.Sprintf("marker-%s-%s-%s-%d", nonce, safe(name), safe(p), i)
 		payload := fmt.Sprintf(tmpl, "'"+filepath.ToSlash(filepath.Join(sb.MarkerDir, file))+"'")
 		payloads[file] = payload
-		if _, ok := s.toolCall("active.robustness", name, p, fmt.Sprintf("shell payload %q", payload), with(base, p, payload)); !ok {
+		if m, ok := s.toolCall("active.robustness", name, p, fmt.Sprintf("shell payload %q", payload), with(base, p, payload)); !ok {
 			missed++
+		} else {
+			hit = hit || reached(p, m)
 		}
 	}
 	time.Sleep(300 * time.Millisecond) // let a backgrounded injected command finish
@@ -211,6 +227,8 @@ func (s *session) shell(name, p string, base map[string]any, sb *Sandbox, nonce 
 	}
 	if missed > 0 {
 		c.Status, c.Detail = Inconclusive, fmt.Sprintf("%d shell payload(s) got no usable response", missed)
+	} else if !hit {
+		c.Status, c.Detail = Inconclusive, notReached
 	} else {
 		c.Status, c.Detail = Pass, "no shell payload created its marker file"
 	}
@@ -293,13 +311,61 @@ func with(base map[string]any, k string, v any) map[string]any {
 	return out
 }
 
-// benign is a harmless valid-looking value for a required parameter.
+const notReached = "the tool refused every payload because of another argument, so its code was never reached"
+
+// blocked reports whether the tool refused a payload in p for a reason that has nothing
+// to do with p: the refusal names another parameter, or the tool refuses harmless
+// arguments too. A refusal that names p itself is a tool doing its job.
+func blocked(m *rpc.Message, p string, props map[string]map[string]any, harmlessRefused bool) bool {
+	text := ""
+	if m.Error != nil {
+		text = m.Error.Message + " " + string(m.Error.Data)
+	} else {
+		var r struct {
+			IsError bool            `json:"isError"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(m.Result, &r) != nil || !r.IsError {
+			return false
+		}
+		text = string(r.Content)
+	}
+	named := func(name string) bool {
+		return regexp.MustCompile(`(?i)(^|\W)` + regexp.QuoteMeta(name) + `($|\W)`).MatchString(text)
+	}
+	if named(p) {
+		return false
+	}
+	for other := range props {
+		if other != p && named(other) {
+			return true
+		}
+	}
+	return harmlessRefused && m.Error != nil
+}
+
+// benign is a harmless value for a required parameter that its schema accepts.
 func benign(p map[string]any) any {
+	for _, k := range []string{"const", "default"} {
+		if p[k] != nil {
+			return p[k]
+		}
+	}
 	if e, ok := p["enum"].([]any); ok && len(e) > 0 {
 		return e[0]
 	}
+	num := func(k string) (float64, bool) { f, ok := p[k].(float64); return f, ok }
 	switch typeOf(p) {
 	case "integer", "number":
+		if f, ok := num("minimum"); ok {
+			return f
+		}
+		if f, ok := num("exclusiveMinimum"); ok {
+			return f + 1
+		}
+		if f, ok := num("maximum"); ok {
+			return min(f, 1)
+		}
 		return 1
 	case "boolean":
 		return false
@@ -308,7 +374,14 @@ func benign(p map[string]any) any {
 	case "object":
 		return map[string]any{}
 	}
-	return "mcpfuzz"
+	text := "mcpfuzz"
+	if f, ok := num("minLength"); ok && int(f) > len(text) && f <= 10_000 {
+		text += strings.Repeat("x", int(f)-len(text))
+	}
+	if f, ok := num("maxLength"); ok && f >= 0 && int(f) < len(text) {
+		text = text[:int(f)]
+	}
+	return text
 }
 
 // wrongType is a value that the schema does not allow. It gives none when a part of

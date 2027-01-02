@@ -23,7 +23,11 @@ var rootRE = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 // validRoot accepts an absolute container path that cannot contain the canary.
 func validRoot(root string) error {
 	if !rootRE.MatchString(root) || filepath.ToSlash(filepath.Clean(root)) != root {
-		return fmt.Errorf("--allowed-root %q must be a clean absolute path inside the container, such as /work", root)
+		hint := ""
+		if strings.Contains(root, ":/") {
+			hint = ". Git Bash turns /work into a Windows path: write //work there"
+		}
+		return fmt.Errorf("--allowed-root %q must be a clean absolute path inside the container, such as /work%s", root, hint)
 	}
 	if strings.HasPrefix(root, "/mcpfuzz-") {
 		return fmt.Errorf("--allowed-root %q collides with mcpfuzz's own mounts", root)
@@ -46,7 +50,7 @@ func Docker(image, allowedRoot string, argv []string) (Target, func(), error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if out, err := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Version}}").CombinedOutput(); err != nil {
-		return Target{}, nil, fmt.Errorf("docker is not available: %v: %s", err, strings.TrimSpace(string(out)))
+		return Target{}, nil, fmt.Errorf("Docker does not answer. Start it, or install it, and try again. It said: %s", strings.TrimSpace(string(out)+" "+err.Error()))
 	}
 
 	dir, err := os.MkdirTemp("", "mcpfuzz-")
