@@ -19,6 +19,19 @@ gofmt -l . && go vet ./...     # both should print nothing
 [TESTING.md](TESTING.md) says what each test proves. `testservers/` holds two servers that differ only at each
 deliberate bug, so a new check should catch one and pass the other.
 
+## Add a check
+
+Most new checks are one entry, and no other code changes:
+
+1. In `clientRules` in [internal/scan/clients.go](internal/scan/clients.go): what is wrong with a tool definition, one tool that breaks the rule (`bad`) and one that does not (`good`).
+2. In `Rules` in [internal/scan/rules.go](internal/scan/rules.go): a title in plain words, how to fix it, and a link to the official text, or to the error message of the API itself. Without either, no `FINDING`.
+
+`go test ./internal/scan -run Rule` then runs your rule on both examples and on the good example of every other rule.
+It also fails when the explanation is missing.
+
+Another easy place to help: `detectors` in [cmd/mcpfuzz/detect.go](cmd/mcpfuzz/detect.go) finds the server in a project
+folder. It knows Node, Python and Go. A new language is one function and a case in `TestDetect`.
+
 ## Rules
 
 - **Wording and names can only be `SUSPICIOUS`.** A `FINDING` needs proof that was observed, such as a canary that came back.
